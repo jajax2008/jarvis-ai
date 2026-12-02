@@ -127,12 +127,16 @@
 
   var W = 360, H = 640, DPR = 1;
 
+  var RESTART_MS = 200;
+  var COMMAND_SILENCE_MS = 12000;
+  var SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
   var state = {
     running: false,
     armed: false,
     waking: false,
+    inConversation: false,
     listening: false,
-    mode: 'single',
     sens: 50,
 
     ctx: null,
@@ -158,27 +162,22 @@
     barBins: new Int32Array(48),
 
     recognizer: null,
+    commandRestart: 0,
+    silenceTimer: 0,
+
     wakeLock: null,
     voices: [],
-    error: false,
-
-    /* one-tap boot */
     tapped: false,
     starting: false,
 
-    /* standby "Jarvis" keyword channel */
     keywordRec: null,
     keywordPaused: false,
     keywordRestart: 0,
 
-    /* reusable unlocked Audio element for Fish Audio playback */
     voiceAudio: null,
     speakingUrl: '',
     speaking: false
   };
-
-  var RESTART_MS = 250;
-  var SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
 
@@ -206,7 +205,10 @@
     if (!state.running) { setPill('TAP TO INITIALISE'); return; }
     if (state.speaking) { setPill('SPEAKING…', 'gold'); return; }
     if (jarvisBusy) { setPill('THINKING…', 'gold'); return; }
-    if (state.waking || state.listening) { setPill('LISTENING TO COMMAND…', 'wake'); return; }
+    if (state.inConversation || state.waking || state.listening) {
+      setPill('LISTENING TO COMMAND…', 'wake');
+      return;
+    }
     setPill('LISTENING FOR "JARVIS"', 'live');
   }
 
@@ -228,10 +230,6 @@
     errLine.classList.remove('show');
   }
 
-  function setHint(text, isError) {
-    if (isError) showError(text);
-  }
-
   /* ---------------- canvas sizing ---------------- */
 
   function resize() {
@@ -248,7 +246,7 @@
     setTimeout(resize, 250);
   }, { passive: true });
 
-  /* ---------------- audio analysis & snap stream ---------------- */
+  /* ---------------- lightweight standby snap stream ---------------- */
 
   function buildBars() {
     var minF = 90, maxF = 11000;
@@ -267,7 +265,12 @@
       return;
     }
 
-    a.getByteFrequencyData(state.freq);
+    try {
+      a.getByteFrequencyData(state.freq);
+    } catch (e) {
+      return;
+    }
+
     var f = state.freq;
     var n = f.length;
     var allSum = 0, hiSum = 0, hiN = 0, loSum = 0, loN = 0, i, v, hz;
@@ -300,15 +303,15 @@
 
     var now = performance.now();
 
-    /* 4-gate transient finger-snap detection (1500Hz–3500Hz spike, rejecting low-freq voice/thuds) */
-    if (state.running && state.armed && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
+    /* Sharp transient finger-snap detection in 1500Hz–3500Hz, rejecting low-freq voice/thuds */
+    if (state.running && state.armed && !state.inConversation && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
       var ratio = hi / Math.max(state.floor, 1);
       var thresh = 3.5 * (1.5 - state.sens / 100);
 
-      var gate1 = ratio >= thresh;        /* sharp spike above rolling ambient floor */
-      var gate2 = concRatio > 1.35;       /* concentrated in 1.5k–3.5k vs full spectrum */
-      var gate3 = hiToLoRatio > 1.35;     /* rejects low-frequency voice / table thuds */
-      var gate4 = hi > 22;                /* meaningful absolute energy */
+      var gate1 = ratio >= thresh;
+      var gate2 = concRatio > 1.35;
+      var gate3 = hiToLoRatio > 1.35;
+      var gate4 = hi > 22;
 
       if (state.cand) {
         if (hi > state.cand.peak) state.cand.peak = hi;
@@ -318,7 +321,6 @@
           state.cand = null;
           fireSnap(now, peak);
         } else if (dt > 55) {
-          /* sustained sound (voice/clapping/noise), not a sharp snap */
           state.floor = Math.max(state.floor, hi * 0.75);
           state.cand = null;
         }
@@ -342,6 +344,7 @@
     if (state.timer) { clearInterval(state.timer); state.timer = 0; }
   }
 
+  /* Immediately stop and release all MediaStream tracks so Android mic hardware never locks */
   function stopSnapStream() {
     stopAnalysisLoop();
     state.cand = null;
@@ -352,7 +355,7 @@
     }
     if (state.stream) {
       try {
-        state.stream.getTracks().forEach(function (track) { track.stop(); });
+        state.stream.getTracks().forEach(function (t) { t.stop(); });
       } catch (e) { /* ignore */ }
       state.stream = null;
     }
@@ -362,17 +365,23 @@
     state.spectrum.fill(0);
   }
 
+  /* Attach lightweight AnalyserNode (fftSize 256) ONLY during standby.
+     If getUserMedia is blocked or conflicts on Android, silently catch so
+     "jarvis" speech recognition still works 100%. */
   function startSnapStream() {
     if (!state.running || state.stream || state.snapStarting) return Promise.resolve();
-    if (state.waking || state.listening || state.speaking || jarvisBusy) return Promise.resolve();
+    if (state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return Promise.resolve();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.resolve();
     if (!state.ctx) return Promise.resolve();
 
     state.snapStarting = true;
 
-    var resumeCtx = (state.ctx.state === 'suspended' && state.ctx.resume)
-      ? state.ctx.resume().catch(function () { /* ignore */ })
-      : Promise.resolve();
+    var resumeCtx = Promise.resolve();
+    try {
+      if (state.ctx.state === 'suspended' && state.ctx.resume) {
+        resumeCtx = state.ctx.resume()['catch'](function () { /* ignore */ });
+      }
+    } catch (e) { /* ignore */ }
 
     return resumeCtx.then(function () {
       return navigator.mediaDevices.getUserMedia({
@@ -385,8 +394,7 @@
       });
     }).then(function (stream) {
       state.snapStarting = false;
-      /* If we woke up or stopped while getUserMedia was resolving, release immediately */
-      if (!state.running || state.waking || state.listening || state.speaking || jarvisBusy || !state.ctx) {
+      if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy || !state.ctx) {
         try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
         return;
       }
@@ -409,16 +417,13 @@
       state.floor = 6;
       state.cand = null;
       startAnalysisLoop();
-    })['catch'](function (err) {
+    })['catch'](function () {
+      /* Silently ignore getUserMedia conflicts/blocks so "jarvis" SR keeps working 100% */
       state.snapStarting = false;
-      var name = err && err.name ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'SecurityError') {
-        showError('Microphone permission was denied. Allow it in Chrome settings.');
-      }
     });
   }
 
-  /* ---------------- snap & wake handling ---------------- */
+  /* ---------------- wake & conversation flow ---------------- */
 
   function fireSnap(now, peak) {
     state.lastFire = now;
@@ -427,20 +432,42 @@
   }
 
   function triggerWake() {
-    if (!state.running || state.waking || state.listening || state.speaking || jarvisBusy) return;
-    /* Immediately release both standby listeners so nothing conflicts with command recognition */
+    if (!state.running || state.waking || state.inConversation || state.speaking || jarvisBusy) return;
+    /* Step B: Immediately stop standby listening & release MediaStream tracks */
     pauseKeyword();
     stopSnapStream();
     wake('At your service, sir.');
   }
 
+  function clearSilenceTimer() {
+    if (state.silenceTimer) {
+      clearTimeout(state.silenceTimer);
+      state.silenceTimer = 0;
+    }
+  }
+
+  function resetSilenceTimer() {
+    clearSilenceTimer();
+    if (!state.running || !state.inConversation) return;
+    state.silenceTimer = setTimeout(function () {
+      state.silenceTimer = 0;
+      if (state.inConversation && !state.speaking && !jarvisBusy) {
+        returnToStandby();
+      }
+    }, COMMAND_SILENCE_MS);
+  }
+
   function returnToStandby() {
+    clearSilenceTimer();
+    clearTimeout(state.commandRestart);
+    abortCommandRecognition();
+
     state.waking = false;
+    state.inConversation = false;
     state.listening = false;
     jarvisBusy = false;
     state.armed = state.running;
-
-    abortCommandRecognition();
+    state.wakeUntil = performance.now() + 900;
 
     if (!state.running) {
       resetPill();
@@ -452,14 +479,13 @@
     resumeKeyword();
   }
 
-  /* ---------------- wake sequence ---------------- */
-
   function wake(greeting) {
     if (!state.running || state.waking || jarvisBusy) return;
     pauseKeyword();
     stopSnapStream();
 
     state.waking = true;
+    state.inConversation = true;
     state.armed = false;
     state.wakeUntil = performance.now() + 7000;
     state.wakeStart = performance.now();
@@ -472,21 +498,29 @@
 
     playChime();
 
+    /* Step B -> Step C: Speak greeting via /tts, then open COMMAND mode onended */
     speakReply(greeting || 'At your service, sir.').then(function () {
-      /* Give Android audio routing a beat after playback ends before opening command mic */
-      setTimeout(function () {
-        if (!state.running || !state.waking || state.speaking || jarvisBusy) return;
-        startRecognition();
-      }, RESTART_MS);
+      state.waking = false;
+      if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
+      enterCommandMode();
     });
   }
 
-  function endWake() {
-    state.wakeUntil = performance.now() + 900;
-    returnToStandby();
+  function enterCommandMode() {
+    if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
+    pauseKeyword();
+    stopSnapStream();
+    resetSilenceTimer();
+    setPill('LISTENING TO COMMAND…', 'wake');
+
+    clearTimeout(state.commandRestart);
+    state.commandRestart = setTimeout(function () {
+      if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
+      startCommandRecognition();
+    }, RESTART_MS);
   }
 
-  /* ---------------- speech synthesis ---------------- */
+  /* ---------------- speech synthesis (en-GB fallback) ---------------- */
 
   function loadVoices() {
     try {
@@ -520,7 +554,11 @@
   function speak(text) {
     return new Promise(function (resolve) {
       var synth = window.speechSynthesis;
-      if (!synth) { resolve(); return; }
+      if (!synth) {
+        showError('Speech synthesis is unavailable in this browser.');
+        resolve();
+        return;
+      }
 
       setSpeaking(true);
 
@@ -544,7 +582,12 @@
         utter.volume = 1;
         utter.onstart = function () { setSpeaking(true); };
         utter.onend = finish;
-        utter.onerror = finish;
+        utter.onerror = function (ev) {
+          if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') {
+            showError('Device voice error: ' + ev.error);
+          }
+          finish();
+        };
 
         synth.cancel();
         synth.speak(utter);
@@ -552,6 +595,7 @@
         var maxWait = clamp(String(text || '').length * 95, 4500, 25000);
         safetyTimer = setTimeout(finish, maxWait);
       } catch (e) {
+        showError('Device voice failed: ' + (e && e.message ? e.message : 'unknown error'));
         finish();
       }
     });
@@ -585,23 +629,23 @@
   }
 
   function abortCommandRecognition() {
+    clearTimeout(state.commandRestart);
     var r = state.recognizer;
     state.recognizer = null;
     state.listening = false;
     if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
   }
 
-  /* Completely stop/abort all SpeechRecognition while Jarvis speaks so Android's
-     audio hardware never locks up or transcribes Jarvis's own voice. */
   function setSpeaking(on) {
     if (on) {
       state.speaking = true;
+      clearSilenceTimer();
       pauseKeyword();
       abortCommandRecognition();
+      stopSnapStream();
     } else if (state.speaking) {
       state.speaking = false;
-      /* Only restart standby keyword listening if we are actually back in standby */
-      if (state.running && !state.waking && !state.listening && !jarvisBusy) {
+      if (state.running && !state.inConversation && !state.waking && !state.listening && !jarvisBusy) {
         resumeKeyword();
       }
     }
@@ -609,7 +653,14 @@
 
   function playAudioBlob(blob) {
     return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(blob);
+      var url;
+      try {
+        url = URL.createObjectURL(blob);
+      } catch (e) {
+        reject(e || new Error('could not create audio URL'));
+        return;
+      }
+
       var audio = state.voiceAudio || new Audio();
       state.voiceAudio = audio;
       state.speakingUrl = url;
@@ -617,7 +668,6 @@
       var done = false;
       var hardStop = 0;
 
-      /* Stop recognition before playback begins */
       setSpeaking(true);
 
       var settle = function (err) {
@@ -655,8 +705,6 @@
     });
   }
 
-  /* text/plain keeps this a simple CORS request (no OPTIONS preflight),
-     while the Cloudflare Worker parses the body via request.json(). */
   function workerPost(path, payload, ms) {
     var controller = window.AbortController ? new AbortController() : null;
     var timer = controller ? setTimeout(function () {
@@ -719,69 +767,66 @@
   function playChime() {
     var ac = state.ctx;
     if (!ac) return;
-    if (ac.state === 'suspended' && ac.resume) {
-      try { ac.resume(); } catch (e) { /* ignore */ }
-    }
-    var t0 = ac.currentTime + 0.01;
+    try {
+      if (ac.state === 'suspended' && ac.resume) ac.resume();
+      var t0 = ac.currentTime + 0.01;
 
-    var master = ac.createGain();
-    master.gain.setValueAtTime(0.0001, t0);
-    master.gain.linearRampToValueAtTime(0.42, t0 + 0.03);
-    master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
-    master.connect(ac.destination);
+      var master = ac.createGain();
+      master.gain.setValueAtTime(0.0001, t0);
+      master.gain.linearRampToValueAtTime(0.42, t0 + 0.03);
+      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
+      master.connect(ac.destination);
 
-    /* rising sci-fi sweep */
-    var sweep = ac.createOscillator();
-    var sweepFilter = ac.createBiquadFilter();
-    var sweepGain = ac.createGain();
-    sweep.type = 'sawtooth';
-    sweep.frequency.setValueAtTime(140, t0);
-    sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
-    sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
-    sweepFilter.type = 'lowpass';
-    sweepFilter.Q.value = 7;
-    sweepFilter.frequency.setValueAtTime(420, t0);
-    sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
-    sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
-    sweepGain.gain.setValueAtTime(0.0001, t0);
-    sweepGain.gain.linearRampToValueAtTime(0.26, t0 + 0.05);
-    sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
-    sweep.connect(sweepFilter);
-    sweepFilter.connect(sweepGain);
-    sweepGain.connect(master);
-    sweep.start(t0);
-    sweep.stop(t0 + 1.45);
+      var sweep = ac.createOscillator();
+      var sweepFilter = ac.createBiquadFilter();
+      var sweepGain = ac.createGain();
+      sweep.type = 'sawtooth';
+      sweep.frequency.setValueAtTime(140, t0);
+      sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
+      sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
+      sweepFilter.type = 'lowpass';
+      sweepFilter.Q.value = 7;
+      sweepFilter.frequency.setValueAtTime(420, t0);
+      sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
+      sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
+      sweepGain.gain.setValueAtTime(0.0001, t0);
+      sweepGain.gain.linearRampToValueAtTime(0.26, t0 + 0.05);
+      sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
+      sweep.connect(sweepFilter);
+      sweepFilter.connect(sweepGain);
+      sweepGain.connect(master);
+      sweep.start(t0);
+      sweep.stop(t0 + 1.45);
 
-    /* bell arpeggio */
-    var notes = [1046.5, 1318.5, 1568.0, 2093.0];
-    notes.forEach(function (freq, i) {
-      var start = t0 + 0.06 + i * 0.085;
-      var osc = ac.createOscillator();
-      var g = ac.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-      g.gain.setValueAtTime(0.0001, start);
-      g.gain.linearRampToValueAtTime(0.10, start + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
-      osc.connect(g);
-      g.connect(master);
-      osc.start(start);
-      osc.stop(start + 1.0);
-    });
+      var notes = [1046.5, 1318.5, 1568.0, 2093.0];
+      notes.forEach(function (freq, i) {
+        var start = t0 + 0.06 + i * 0.085;
+        var osc = ac.createOscillator();
+        var g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.linearRampToValueAtTime(0.10, start + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(start);
+        osc.stop(start + 1.0);
+      });
 
-    /* sub thump */
-    var sub = ac.createOscillator();
-    var subGain = ac.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(95, t0);
-    sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
-    subGain.gain.setValueAtTime(0.0001, t0);
-    subGain.gain.linearRampToValueAtTime(0.3, t0 + 0.015);
-    subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
-    sub.connect(subGain);
-    subGain.connect(master);
-    sub.start(t0);
-    sub.stop(t0 + 0.45);
+      var sub = ac.createOscillator();
+      var subGain = ac.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(95, t0);
+      sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
+      subGain.gain.setValueAtTime(0.0001, t0);
+      subGain.gain.linearRampToValueAtTime(0.3, t0 + 0.015);
+      subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
+      sub.connect(subGain);
+      subGain.connect(master);
+      sub.start(t0);
+      sub.stop(t0 + 0.45);
+    } catch (e) { /* non-fatal */ }
   }
 
   /* ================= J.A.R.V.I.S. command layer ================= */
@@ -809,19 +854,27 @@
       .trim();
   }
 
-  function sayReply(text) {
+  /* Step D: Speak reply via /tts, then automatically re-open COMMAND mode so
+     the user can keep talking naturally (12s silence returns to STANDBY). */
+  function sayReply(text, keepConversation) {
     jarvisBusy = true;
     state.armed = false;
+    clearSilenceTimer();
     pauseKeyword();
+    abortCommandRecognition();
     stopSnapStream();
     setPill('SPEAKING…', 'gold');
 
     var finish = function () {
       jarvisBusy = false;
-      if (state.running && !state.waking) {
-        returnToStandby();
-      } else {
+      if (!state.running) {
         resetPill();
+        return;
+      }
+      if (keepConversation !== false && state.inConversation) {
+        enterCommandMode();
+      } else {
+        returnToStandby();
       }
     };
 
@@ -841,15 +894,15 @@
 
   function torchSet(on) {
     if (!on) {
-      if (!torchStream) { sayReply('The flashlight is already off, Sir.'); return; }
+      if (!torchStream) { sayReply('The flashlight is already off, Sir.', true); return; }
       torchOff();
-      sayReply('Flashlight off, Sir.');
+      sayReply('Flashlight off, Sir.', true);
       return;
     }
 
-    if (torchStream) { sayReply('The flashlight is already on, Sir.'); return; }
+    if (torchStream) { sayReply('The flashlight is already on, Sir.', true); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      sayReply('This device gives me no torch, Sir.');
+      sayReply('This device gives me no torch, Sir.', true);
       return;
     }
 
@@ -858,15 +911,15 @@
       var caps = track && track.getCapabilities ? track.getCapabilities() : {};
       if (!track || !caps.torch) {
         try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
-        sayReply('This camera has no torch, Sir.');
+        sayReply('This camera has no torch, Sir.', true);
         return;
       }
       torchStream = stream;
       var applied = track.applyConstraints({ advanced: [{ torch: true }] });
-      if (applied && applied.catch) applied.catch(function () { /* ignore */ });
-      sayReply('Flashlight on, Sir.');
-    }).catch(function () {
-      sayReply('The camera would not cooperate, Sir.');
+      if (applied && applied['catch']) applied['catch'](function () { /* ignore */ });
+      sayReply('Flashlight on, Sir.', true);
+    })['catch'](function () {
+      sayReply('The camera would not cooperate, Sir.', true);
     });
   }
 
@@ -887,9 +940,9 @@
         parts.push('battery telemetry is unavailable');
       }
       parts.push('the network uplink is ' + (navigator.onLine ? 'live' : 'down'));
-      sayReply('Sir, ' + parts.join(', and ') + '.');
+      sayReply('Sir, ' + parts.join(', and ') + '.', true);
     }, function () {
-      sayReply('Sir, battery telemetry is unavailable, and the network uplink is ' + (navigator.onLine ? 'live.' : 'down.'));
+      sayReply('Sir, battery telemetry is unavailable, and the network uplink is ' + (navigator.onLine ? 'live.' : 'down.'), true);
     });
   }
 
@@ -923,13 +976,13 @@
     if (timerId) { clearTimeout(timerId); timerId = 0; }
     var label = timerLabel(ms);
 
-    sayReply('Timer set for ' + label + ', Sir.');
+    sayReply('Timer set for ' + label + ', Sir.', true);
 
     timerId = setTimeout(function () {
       timerId = 0;
       try { if (navigator.vibrate) navigator.vibrate([220, 120, 220, 120, 220]); } catch (e) { /* ignore */ }
       playChime();
-      sayReply('Sir, your ' + label + ' timer has elapsed.');
+      sayReply('Sir, your ' + label + ' timer has elapsed.', false);
     }, ms);
   }
 
@@ -954,7 +1007,7 @@
 
   function uplinkError(message) {
     showError(message || 'Unknown uplink failure');
-    return sayReply('I could not reach my core, Sir.');
+    return sayReply('I could not reach my core, Sir.', true);
   }
 
   function readChat(res) {
@@ -985,6 +1038,7 @@
 
     jarvisBusy = true;
     state.armed = false;
+    clearSilenceTimer();
     setPill('THINKING…', 'gold');
 
     var payload = { message: text, history: jarvisHistory };
@@ -998,7 +1052,7 @@
       if (jarvisHistory.length > 12) jarvisHistory = jarvisHistory.slice(-12);
 
       clearError();
-      return sayReply(reply);
+      return sayReply(reply, true);
     })['catch'](function (err) {
       var msg;
       if (err && err.name === 'AbortError') msg = 'AI chat timed out after 25 seconds.';
@@ -1011,21 +1065,22 @@
   function handleCommand(raw) {
     var text = normalize(raw);
     if (!text) {
-      endWake();
+      if (state.inConversation) enterCommandMode();
+      else returnToStandby();
       return;
     }
 
+    clearSilenceTimer();
     abortCommandRecognition();
-    state.waking = false;
     state.wakeUntil = performance.now() + 900;
 
     if (runLocalCommand(text)) return;
     askJarvis(text);
   }
 
-  /* ---------------- active command speech recognition ---------------- */
+  /* ---------------- Step C: active COMMAND speech recognition ---------------- */
 
-  function startRecognition() {
+  function startCommandRecognition() {
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     pauseKeyword();
@@ -1033,16 +1088,18 @@
 
     if (!SR) {
       showError('Voice capture is not supported in this browser.');
-      endWake();
+      returnToStandby();
       return;
     }
+
+    if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
 
     var r;
     try {
       r = new SR();
     } catch (e) {
-      showError('Voice capture could not start.');
-      endWake();
+      showError('Voice capture could not start: ' + (e && e.message ? e.message : 'error'));
+      returnToStandby();
       return;
     }
 
@@ -1068,7 +1125,11 @@
         if (event.results[i].isFinal) isFinal = true;
       }
       text = text.trim();
-      if (text) latestTranscript = text;
+      if (text) {
+        latestTranscript = text;
+        /* User is actively speaking: keep the 12s silence window alive */
+        resetSilenceTimer();
+      }
       if (isFinal && text && !handled) {
         handled = true;
         handleCommand(text);
@@ -1079,10 +1140,15 @@
       var code = event && event.error ? event.error : 'unknown';
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         showError('Microphone permission is required for voice commands.');
+        returnToStandby();
       } else if (code === 'audio-capture') {
         showError('Microphone is busy with another app — close it and try again.');
+        returnToStandby();
       } else if (code === 'network') {
         showError('Voice recognition needs a network connection.');
+        returnToStandby();
+      } else if (code !== 'no-speech' && code !== 'aborted') {
+        showError('Voice capture error: ' + code);
       }
     };
 
@@ -1091,21 +1157,30 @@
       state.recognizer = null;
       state.listening = false;
 
-      /* On Android Chrome, onend can fire with an interim transcript before isFinal */
-      if (!handled && latestTranscript && state.waking) {
+      if (!handled && latestTranscript && state.inConversation) {
         handled = true;
         handleCommand(latestTranscript);
         return;
       }
 
-      if (!handled) endWake();
+      /* Still inside the 12s active conversation window: restart COMMAND listening */
+      if (!handled && state.running && state.inConversation && !state.speaking && !jarvisBusy && state.silenceTimer) {
+        clearTimeout(state.commandRestart);
+        state.commandRestart = setTimeout(function () {
+          if (state.running && state.inConversation && !state.speaking && !jarvisBusy && state.silenceTimer) {
+            startCommandRecognition();
+          }
+        }, RESTART_MS);
+      }
     };
 
     try {
       r.start();
     } catch (e) {
-      showError('Voice capture could not start.');
-      endWake();
+      state.recognizer = null;
+      state.listening = false;
+      showError('Voice capture start failed: ' + (e && e.message ? e.message : 'error'));
+      returnToStandby();
     }
   }
 
@@ -1113,12 +1188,16 @@
 
   function requestWakeLock() {
     if (!('wakeLock' in navigator) || !navigator.wakeLock) return Promise.resolve();
-    return navigator.wakeLock.request('screen').then(function (lock) {
-      state.wakeLock = lock;
-      lock.addEventListener('release', function () {
-        if (state.wakeLock === lock) state.wakeLock = null;
-      });
-    }).catch(function () { /* not fatal */ });
+    try {
+      return navigator.wakeLock.request('screen').then(function (lock) {
+        state.wakeLock = lock;
+        lock.addEventListener('release', function () {
+          if (state.wakeLock === lock) state.wakeLock = null;
+        });
+      })['catch'](function () { /* not fatal */ });
+    } catch (e) {
+      return Promise.resolve();
+    }
   }
 
   function releaseWakeLock() {
@@ -1132,21 +1211,24 @@
     if (document.visibilityState === 'visible') {
       if (state.running) {
         if (!state.wakeLock) requestWakeLock();
-        if (state.ctx && state.ctx.state === 'suspended' && state.ctx.resume) {
-          try { state.ctx.resume(); } catch (e) { /* ignore */ }
-        }
-        if (!state.waking && !state.listening && !state.speaking && !jarvisBusy) {
+        try {
+          if (state.ctx && state.ctx.state === 'suspended' && state.ctx.resume) state.ctx.resume();
+        } catch (e) { /* ignore */ }
+
+        if (!state.inConversation && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
           startSnapStream();
           resumeKeyword();
         }
       }
     } else {
+      clearSilenceTimer();
       pauseKeyword();
+      abortCommandRecognition();
       stopSnapStream();
     }
   });
 
-  /* ---------------- standby "Jarvis" keyword channel ---------------- */
+  /* ---------------- STANDBY "Jarvis" keyword channel (200ms loop) ---------------- */
 
   function keywordSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -1174,11 +1256,12 @@
     scheduleKeyword();
   }
 
-  /* Short-session recognition (continuous = false, interimResults = true) that
-     restarts in onend after 250ms whenever Jarvis is in standby and not speaking. */
   function ensureKeyword() {
-    if (!keywordSupported()) return;
-    if (!state.running || state.keywordPaused || state.waking || state.listening || state.speaking) return;
+    if (!keywordSupported()) {
+      showError('Speech recognition is not supported in this browser.');
+      return;
+    }
+    if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking) return;
     if (jarvisBusy || state.keywordRec) return;
     if (document.visibilityState === 'hidden') return;
 
@@ -1187,6 +1270,7 @@
     try {
       r = new SR();
     } catch (e) {
+      showError('Standby speech recognition failed: ' + (e && e.message ? e.message : 'error'));
       return;
     }
 
@@ -1215,13 +1299,14 @@
       } else if (code === 'network') {
         showError('Speech recognition needs a network connection.');
       } else if (code === 'audio-capture') {
-        showError('Microphone is busy with another app.');
+        /* If getUserMedia conflicted with SR on this Android device, drop the snap stream immediately */
+        stopSnapStream();
       }
     };
 
     r.onend = function () {
       if (state.keywordRec === r) state.keywordRec = null;
-      if (!state.running || state.keywordPaused || state.waking || state.listening || state.speaking || jarvisBusy) return;
+      if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
       scheduleKeyword();
     };
 
@@ -1233,9 +1318,10 @@
     }
   }
 
-  /* ---------------- start / stop ---------------- */
+  /* ---------------- Step A: start / stop ---------------- */
 
   function cleanupAudio() {
+    clearSilenceTimer();
     stopSnapStream();
     abortCommandRecognition();
 
@@ -1251,6 +1337,7 @@
     state.running = false;
     state.armed = false;
     state.waking = false;
+    state.inConversation = false;
     state.listening = false;
     state.cand = null;
     state.wakeUntil = 0;
@@ -1290,8 +1377,6 @@
     requestWakeLock();
     unlockMediaElements();
 
-    var AC = window.AudioContext || window.webkitAudioContext;
-
     if (!window.isSecureContext) {
       showError('Microphone needs HTTPS. Open this page over a secure connection.');
       state.starting = false;
@@ -1299,35 +1384,33 @@
       setPill('TAP TO INITIALISE');
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showError('Microphone capture is not available in this browser.');
-      state.starting = false;
-      state.tapped = false;
-      setPill('TAP TO INITIALISE');
-      return;
-    }
-    if (!AC) {
-      showError('Web Audio is not available in this browser.');
-      state.starting = false;
-      state.tapped = false;
-      setPill('TAP TO INITIALISE');
-      return;
-    }
 
-    var audioCtx;
-    try {
-      audioCtx = new AC({ latencyHint: 'interactive' });
-    } catch (e) {
-      audioCtx = new AC();
-    }
-    state.ctx = audioCtx;
-    state.error = false;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var unlock = Promise.resolve();
 
-    var unlock = audioCtx.resume ? audioCtx.resume() : Promise.resolve();
+    if (AC) {
+      try {
+        var audioCtx;
+        try {
+          audioCtx = new AC({ latencyHint: 'interactive' });
+        } catch (e) {
+          audioCtx = new AC();
+        }
+        state.ctx = audioCtx;
+        if (audioCtx.resume) {
+          unlock = audioCtx.resume()['catch'](function () { /* ignore */ });
+        }
+      } catch (e) {
+        showError('Web Audio could not initialise: ' + (e && e.message ? e.message : 'error'));
+      }
+    }
 
     unlock.then(function () {
       state.running = true;
       state.armed = true;
+      state.inConversation = false;
+      state.waking = false;
+      state.listening = false;
       state.floor = 6;
       state.cand = null;
       state.lastFire = 0;
@@ -1336,31 +1419,20 @@
       state.keywordPaused = false;
       state.speaking = false;
 
-      return startSnapStream();
-    }).then(function () {
-      if (!state.stream) {
-        throw new Error('Could not acquire microphone stream');
-      }
-      requestWakeLock();
-      ensureKeyword();
       clearError();
       resetPill();
+
+      /* Start "jarvis" SR immediately; attach lightweight snap stream in parallel (silently caught if blocked) */
+      ensureKeyword();
+      startSnapStream();
+      requestWakeLock();
     })['catch'](function (err) {
       state.starting = false;
-      var name = err && err.name ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'SecurityError') {
-        showError('Microphone permission was denied. Allow it in Chrome settings, then tap anywhere to retry.');
-      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        showError('No microphone found on this device.');
-      } else if (name === 'NotReadableError') {
-        showError('The microphone is in use by another app.');
-      } else {
-        showError('Could not start audio capture. Tap anywhere to retry.');
-      }
+      state.tapped = false;
+      showError('Initialisation failed: ' + (err && err.message ? err.message : 'unknown error'));
       cleanupAudio();
       state.running = false;
       state.armed = false;
-      state.tapped = false;
       setPill('TAP TO INITIALISE');
     });
   }
@@ -1556,9 +1628,9 @@
 
     if (state.waking && state.wakeStart && now - state.wakeStart > 30000) {
       showError('Wake sequence stalled for 30 seconds — returning to standby.');
-      endWake();
+      returnToStandby();
     }
-    var target = now < state.wakeUntil ? 1 : 0;
+    var target = (now < state.wakeUntil || state.inConversation) ? 1 : 0;
     state.wakeMix += (target - state.wakeMix) * (target > state.wakeMix ? 0.09 : 0.03);
     if (state.wakeMix < 0.002) state.wakeMix = 0;
     draw(t, now);
