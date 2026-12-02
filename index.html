@@ -102,22 +102,6 @@
   #transcript .text{color:#eafcff}
   #transcript .text.final{color:#ffffff;font-weight:600}
 
-  #startBtn{
-    appearance:none;border:1px solid rgba(0,230,255,.55);
-    background:rgba(0,24,30,.55);
-    color:#bdf5ff;
-    font:inherit;font-size:13px;letter-spacing:.24em;text-transform:uppercase;
-    padding:15px 30px;border-radius:999px;min-height:52px;
-    cursor:pointer;transition:background .2s,border-color .2s,color .2s,transform .1s;
-    white-space:nowrap;
-  }
-  #startBtn:active{transform:scale(.98);background:rgba(0,60,72,.7)}
-  #startBtn:disabled{opacity:.5}
-  #startBtn.on{
-    border-color:rgba(255,195,64,.7);
-    color:#ffd98a;background:rgba(28,20,0,.55);
-  }
-
   .settings{
     display:flex;flex-direction:column;align-items:center;gap:12px;
     width:100%;max-width:520px;
@@ -188,7 +172,7 @@
 <div class="hud">
   <div class="brand">J.A.R.V.I.S.</div>
   <div id="pill" class="pill" role="status" aria-live="polite">
-    <span class="dot"></span><span id="pillText">STANDBY — PRESS START</span>
+    <span class="dot"></span><span id="pillText">TAP TO INITIALISE</span>
   </div>
 </div>
 
@@ -197,8 +181,6 @@
     <span class="label">Voice channel</span>
     <span id="transcriptText" class="text"></span>
   </div>
-
-  <button id="startBtn" type="button">Start Standby</button>
 
   <div class="settings">
     <div class="seg" role="group" aria-label="Snap mode">
@@ -228,7 +210,6 @@
   var canvas = $('viz');
   var ctx2d = canvas.getContext('2d', { alpha: false });
   var pillEl = $('pill'), pillText = $('pillText');
-  var startBtn = $('startBtn');
   var sensEl = $('sens');
   var sensVal = $('sensVal');
   var hintEl = $('hint');
@@ -270,7 +251,21 @@
     recognizer: null,
     wakeLock: null,
     voices: [],
-    error: false
+    error: false,
+
+    /* one-tap boot */
+    tapped: false,
+    starting: false,
+
+    /* continuous "Jarvis" keyword channel */
+    keywordRec: null,
+    keywordPaused: false,
+    keywordRestart: 0,
+    keywordAt: 0,
+
+    /* Fish Audio playback */
+    voiceAudio: null,
+    speakingUrl: ''
   };
 
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -296,7 +291,7 @@
   }
 
   function resetPill() {
-    if (!state.running) { setPill('STANDBY — PRESS START'); return; }
+    if (!state.running) { setPill('TAP TO INITIALISE'); return; }
     if (state.listening || state.waking) { setPill('LISTENING', 'wake'); return; }
     setPill('STANDBY — SNAP TO WAKE', 'live');
   }
@@ -360,7 +355,7 @@
     for (i = 1; i < n; i++) {
       v = f[i];
       allSum += v;
-      if (i * state.binHz >= 2000 && i * state.binHz <= 5500) {
+      if (i * state.binHz >= 1500 && i * state.binHz <= 3500) {
         hiSum += v; hiN++;
       }
     }
@@ -387,7 +382,7 @@
       var thresh = 3.5 * (1.5 - state.sens / 100);
 
       var gate1 = ratio >= thresh;        /* >3.5x rolling ambient floor */
-      var gate2 = concRatio > 1.30;       /* concentrated in 2k–5.5k */
+      var gate2 = concRatio > 1.30;       /* concentrated in 1.5k–3.5k */
       var gate3 = hi > 18;                /* meaningful absolute energy */
 
       if (state.cand) {
@@ -429,6 +424,17 @@
     state.lastFire = now;
     state.floor = Math.max(state.floor, peak * 0.7);
 
+    /* "Jarvis" then a snap inside 3 s: confirmed wake, no second snap needed */
+    if (state.keywordAt && now - state.keywordAt <= 3000) {
+      state.keywordAt = 0;
+      state.pendingFirst = 0;
+      clearTimeout(state.pendingTimer);
+      stopKeyword();
+      setHint('Keyword and snap confirmed.');
+      wake('At your service, sir.');
+      return;
+    }
+
     if (state.mode === 'double') {
       if (state.pendingFirst && now - state.pendingFirst <= 800) {
         clearTimeout(state.pendingTimer);
@@ -453,8 +459,9 @@
 
   /* ---------------- wake sequence ---------------- */
 
-  function wake() {
+  function wake(greeting) {
     if (!state.running || state.waking) return;
+    stopKeyword();
     state.waking = true;
     state.armed = false;
     state.wakeUntil = performance.now() + 7000;
@@ -470,7 +477,7 @@
 
     playChime();
 
-    speak('Online and ready.').then(function () {
+    speakReply(greeting || 'Online and ready.').then(function () {
       if (!state.waking) return;
       startRecognition();
     });
@@ -487,6 +494,7 @@
     if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
 
     resetPill();
+    resumeKeyword();
   }
 
   /* ---------------- speech synthesis ---------------- */
@@ -556,6 +564,94 @@
     try {
       if (window.speechSynthesis) window.speechSynthesis.cancel();
     } catch (e) { /* ignore */ }
+  }
+
+  /* ---- real J.A.R.V.I.S. voice: Fish Audio via the Worker ----
+     Any failure (missing key, rate limit, offline) falls straight back to the
+     UK English browser voice, so a reply is never swallowed. */
+
+  var TTS_TIMEOUT = 15000;
+
+  function cancelVoice() {
+    var audio = state.voiceAudio;
+    state.voiceAudio = null;
+    if (audio) {
+      try { audio.pause(); } catch (e) { /* ignore */ }
+      try { audio.removeAttribute('src'); } catch (e) { /* ignore */ }
+    }
+    if (state.speakingUrl) {
+      try { URL.revokeObjectURL(state.speakingUrl); } catch (e) { /* ignore */ }
+      state.speakingUrl = '';
+    }
+    cancelSpeech();
+  }
+
+  function playAudioBlob(blob) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(blob);
+      var audio = new Audio();
+      var done = false;
+      var hardStop = 0;
+
+      state.speakingUrl = url;
+      state.voiceAudio = audio;
+
+      var finish = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(hardStop);
+        if (state.voiceAudio === audio) state.voiceAudio = null;
+        if (state.speakingUrl === url) {
+          try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+          state.speakingUrl = '';
+        }
+        resolve();
+      };
+
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.onpause = function () { if (audio.ended) finish(); };
+      audio.preload = 'auto';
+      audio.src = url;
+
+      var started = audio.play();
+      if (started && started['catch']) started['catch'](finish);
+      hardStop = setTimeout(finish, TTS_TIMEOUT + 10000);
+    });
+  }
+
+  function speakReply(text) {
+    var words = String(text || '').trim();
+    if (!words) return Promise.resolve();
+    if (!WORKER_URL) return speak(words);
+
+    cancelVoice();
+
+    var controller = window.AbortController ? new AbortController() : null;
+    var timer = 0;
+    if (controller) {
+      timer = setTimeout(function () {
+        try { controller.abort(); } catch (e) { /* ignore */ }
+      }, TTS_TIMEOUT);
+    }
+
+    return fetch(WORKER_URL.replace(/\/+$/, '') + '/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: words }),
+      signal: controller ? controller.signal : undefined
+    }).then(function (res) {
+      if (!res.ok) throw new Error('tts ' + res.status);
+      return res.blob();
+    }).then(function (blob) {
+      if (!blob || blob.size < 400) throw new Error('tts returned no audio');
+      return playAudioBlob(blob);
+    })['catch'](function (err) {
+      console.warn('[JARVIS] Fish Audio unavailable — using browser speech.', err && err.message ? err.message : err);
+      return speak(words);
+    }).then(function () {
+      if (timer) clearTimeout(timer);
+    });
   }
 
   /* ---------------- activation chime ---------------- */
@@ -647,9 +743,9 @@
   };
 
   var baseWake = wake;
-  wake = function () {
+  wake = function (greeting) {
     if (jarvisBusy) return;
-    baseWake();
+    baseWake(greeting);
   };
 
   function normalize(text) {
@@ -663,12 +759,13 @@
   function sayReply(text) {
     jarvisBusy = true;
     state.armed = false;
-    return speak(text).then(function () {
+    return speakReply(text).then(function () {
       jarvisBusy = false;
       if (state.running && !state.waking) {
         state.armed = true;
         resetPill();
         setPill('STANDBY — SNAP TO WAKE', 'live');
+        ensureKeyword();
       }
     }, function () {
       jarvisBusy = false;
@@ -807,9 +904,18 @@
     return false;
   }
 
+  function uplinkError(message, detail) {
+    console.warn('[JARVIS] uplink error:', message, detail || '');
+    setHint(message, true);
+    jarvisBusy = false;
+    showTranscript('UPLINK ERROR');
+    markTranscriptFinal();
+    return sayReply("I could not reach my core, Sir. " + (detail || ''));
+  }
+
   function askJarvis(text) {
     if (!WORKER_URL || WORKER_URL.indexOf('example.workers.dev') !== -1) {
-      sayReply('My uplink is not configured yet, Sir.');
+      uplinkError('The Worker URL is not configured in index.html.', '');
       return;
     }
 
@@ -817,16 +923,34 @@
     state.armed = false;
     setHint('Contacting the core…');
 
-    fetch(WORKER_URL, {
+    var controller = window.AbortController ? new AbortController() : null;
+    var timer = 0;
+    if (controller) {
+      timer = setTimeout(function () {
+        try { controller.abort(); } catch (e) { /* ignore */ }
+      }, 25000);
+    }
+
+    fetch(WORKER_URL.trim(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text, history: jarvisHistory })
+      body: JSON.stringify({ message: text, history: jarvisHistory }),
+      signal: controller ? controller.signal : undefined
     }).then(function (res) {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
+      /* read the body even on failure so the reason reaches the UI */
+      return res.json()['catch'](function () { return null; }).then(function (data) {
+        if (!res.ok) {
+          var why = data && (data.detail || data.error || data.reply) ? String(data.detail || data.error || data.reply) : '';
+          var err = new Error('HTTP ' + res.status + (why ? ' — ' + why.slice(0, 160) : ''));
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      });
     }).then(function (data) {
+      if (timer) clearTimeout(timer);
       var reply = data && data.reply ? String(data.reply).trim() : '';
-      if (!reply) throw new Error('empty reply');
+      if (!reply) throw new Error('the core sent an empty reply');
 
       jarvisHistory.push({ role: 'user', content: text });
       jarvisHistory.push({ role: 'assistant', content: reply });
@@ -834,10 +958,11 @@
 
       setHint(reply);
       return sayReply(reply);
-    }).catch(function (err) {
-      jarvisBusy = false;
-      setHint('Uplink error: ' + (err && err.message ? err.message : 'unknown') + '.', true);
-      return sayReply('My uplink is down, Sir.');
+    })['catch'](function (err) {
+      if (timer) clearTimeout(timer);
+      var name = err && err.name ? err.name : '';
+      var msg = name === 'AbortError' ? 'The core timed out after 25 seconds.' : (err && err.message ? err.message : 'unknown failure');
+      return uplinkError(msg, 'Check the Worker URL, CORS and its GROQ_API_KEY.');
     });
   }
 
@@ -859,6 +984,9 @@
 
   function startRecognition() {
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    /* the keyword channel and the command channel cannot share the mic */
+    pauseKeyword();
 
     if (!SR) {
       setHint('Voice capture is not supported in this browser — snap detection is still live.', true);
@@ -921,7 +1049,7 @@
     r.onend = function () {
       state.listening = false;
       if (state.waking) endWake();
-      else resetPill();
+      else { resetPill(); resumeKeyword(); }
     };
 
     try {
@@ -952,10 +1080,101 @@
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && state.running && !state.wakeLock) {
-      requestWakeLock();
+    if (document.visibilityState === 'visible') {
+      if (state.running && !state.wakeLock) requestWakeLock();
+      resumeKeyword();
+    } else {
+      pauseKeyword();
     }
   });
+
+  /* ---------------- "Jarvis" keyword channel ---------------- */
+
+  function keywordSupported() {
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  function stopKeyword() {
+    clearTimeout(state.keywordRestart);
+    var r = state.keywordRec;
+    state.keywordRec = null;
+    if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
+  }
+
+  function pauseKeyword() {
+    state.keywordPaused = true;
+    stopKeyword();
+  }
+
+  function resumeKeyword() {
+    state.keywordPaused = false;
+    ensureKeyword();
+  }
+
+  /* Continuous background recognition: it only ever waits for the wake word,
+     and is paused while the command recogniser or the voice is active. */
+  function ensureKeyword() {
+    if (!keywordSupported()) return;
+    if (!state.running || state.keywordPaused || state.waking || state.listening) return;
+    if (jarvisBusy || state.keywordRec) return;
+    if (document.visibilityState === 'hidden') return;
+
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var r;
+    try {
+      r = new SR();
+    } catch (e) {
+      return;
+    }
+
+    state.keywordRec = r;
+    r.lang = 'en-GB';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+
+    r.onresult = function (event) {
+      var said = '';
+      for (var i = event.resultIndex; i < event.results.length; i++) {
+        said += event.results[i][0].transcript;
+      }
+      if (/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) {
+        state.keywordAt = performance.now();
+        setHint('"Jarvis" heard — snap within 3 seconds.');
+        setPill('KEYWORD — SNAP TO WAKE', 'gold');
+
+        clearTimeout(state.pendingTimer);
+        state.pendingTimer = setTimeout(function () {
+          if (!state.keywordAt) return;
+          state.keywordAt = 0;
+          if (state.running && !state.waking && !state.listening) {
+            resetPill();
+            setHint('Listening for "Jarvis"…');
+          }
+        }, 3000);
+      }
+    };
+
+    r.onerror = function (event) {
+      var code = event && event.error ? event.error : '';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        state.keywordPaused = true;
+      }
+    };
+
+    r.onend = function () {
+      if (state.keywordRec === r) state.keywordRec = null;
+      if (!state.running || state.keywordPaused || state.waking || state.listening) return;
+      clearTimeout(state.keywordRestart);
+      state.keywordRestart = setTimeout(ensureKeyword, 400);
+    };
+
+    try {
+      r.start();
+    } catch (e) {
+      state.keywordRec = null;
+    }
+  }
 
   /* ---------------- start / stop ---------------- */
 
@@ -997,38 +1216,37 @@
     state.wakeUntil = 0;
     clearTimeout(state.pendingTimer);
 
-    cancelSpeech();
+    cancelVoice();
     releaseWakeLock();
     cleanupAudio();
 
-    startBtn.textContent = 'Start Standby';
-    startBtn.classList.remove('on');
-    setPill('STANDBY — PRESS START');
-    setHint('');
+    setPill('TAP TO INITIALISE');
+    setHint('Tap anywhere to initialise Jarvis.');
     clearTranscript();
   }
 
-  function start() {
-    if (state.running) { stop(); return; }
+  /* No start button any more: the first tap anywhere boots everything. */
+  function startStandby() {
+    if (state.running || state.starting) return;
 
-    startBtn.disabled = true;
-    setHint('Requesting microphone…');
+    state.starting = true;
+    setHint('Initialising microphone…');
 
     var AC = window.AudioContext || window.webkitAudioContext;
 
     if (!window.isSecureContext) {
       setHint('Microphone needs HTTPS (or localhost). Open this page over a secure connection.', true);
-      startBtn.disabled = false;
+      state.starting = false;
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setHint('Microphone capture is not available in this browser.', true);
-      startBtn.disabled = false;
+      state.starting = false;
       return;
     }
     if (!AC) {
       setHint('Web Audio is not available in this browser.', true);
-      startBtn.disabled = false;
+      state.starting = false;
       return;
     }
 
@@ -1089,34 +1307,40 @@
 
       startAnalysisLoop();
       requestWakeLock();
+      state.starting = false;
+      ensureKeyword();
 
-      startBtn.textContent = 'Stop Standby';
-      startBtn.classList.add('on');
-      setHint(state.mode === 'double'
-        ? 'Listening for a double finger snap…'
-        : 'Listening for a finger snap…');
+      setHint('Online. Say "Jarvis" then snap, or just snap.');
       resetPill();
       setPill('STANDBY — SNAP TO WAKE', 'live');
-    }).catch(function (err) {
+    })['catch'](function (err) {
+      state.starting = false;
       var name = err && err.name ? err.name : '';
       if (name === 'NotAllowedError' || name === 'SecurityError') {
-        setHint('Microphone permission was denied. Allow it in Chrome settings, then tap Start again.', true);
+        setHint('Microphone permission was denied. Allow it in Chrome settings, then tap anywhere to retry.', true);
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         setHint('No microphone found on this device.', true);
       } else if (name === 'NotReadableError') {
         setHint('The microphone is in use by another app.', true);
       } else {
-        setHint('Could not start audio capture. Tap Start Standby to retry.', true);
+        setHint('Could not start audio capture. Tap anywhere to retry.', true);
       }
       cleanupAudio();
       state.running = false;
       state.armed = false;
-    }).then(function () {
-      startBtn.disabled = false;
     });
   }
 
-  startBtn.addEventListener('click', start);
+  /* first tap / key / touch anywhere starts standby, once */
+  function firstGesture() {
+    if (state.tapped) return;
+    state.tapped = true;
+    startStandby();
+  }
+
+  ['pointerdown', 'touchstart', 'keydown'].forEach(function (type) {
+    document.addEventListener(type, firstGesture, { passive: true });
+  });
 
   /* ---------------- settings ---------------- */
 
@@ -1398,6 +1622,7 @@
   }
 
   sensVal.textContent = String(state.sens);
+  setHint('Tap anywhere to initialise Jarvis.');
   requestAnimationFrame(frame);
 
   if ('serviceWorker' in navigator) {

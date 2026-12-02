@@ -1,14 +1,29 @@
 /**
  * J.A.R.V.I.S. uplink — Cloudflare Worker
  *
- * POST /  { "message": "...", "history": [{ "role": "user"|"assistant", "content": "..." }] }
+ * POST /     { "message": "...", "history": [{ "role": "user"|"assistant", "content": "..." }] }
  *   ->   { "reply": "..." }
  *
- * Env: GROQ_API_KEY (secret)  |  optional: GROQ_MODEL
+ * POST /tts  { "text": "..." }
+ *   ->   audio/mpeg stream (Fish Audio)
+ *
+ * GET /      -> static assets (index.html, manifest.json, sw.js, icons)
+ *
+ * Env: GROQ_API_KEY (secret), FISH_API_KEY (secret, for /tts)
+ *      optional: GROQ_MODEL, FISH_MODEL_ID (Fish voice reference_id), FISH_MODEL
  */
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_MODEL = 'llama-3.3-70b-versatile';
+const FISH_URL = 'https://api.fish.audio/v1/tts';
+
+/* llama-3.3-70b-versatile was retired by Groq; these are tried in order until
+   one of them answers, so a model retirement cannot take the uplink offline. */
+const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+const MODEL_FALLBACKS = ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
+
+/* Fish Audio takes the model as a request header. s2-pro first, s1 as the
+   fallback the app asks for. */
+const FISH_MODELS = ['s2-pro', 's1'];
 
 const SYSTEM_PROMPT =
   "You are J.A.R.V.I.S., Tony Stark's artificial intelligence: a dry, unflappable British butler. " +
@@ -19,7 +34,7 @@ const SYSTEM_PROMPT =
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
   'Access-Control-Max-Age': '86400'
 };
@@ -47,44 +62,43 @@ function sanitiseHistory(history) {
     .map((m) => ({ role: m.role, content: clean(m.content).slice(0, 500) }));
 }
 
-export default {
-  async fetch(request, env) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS });
-    }
-    if (request.method === 'GET' || request.method === 'HEAD') {
-      if (!env || !env.ASSETS) {
-        return json({ reply: 'Sir, my static assets are not bound to this Worker.' }, 500);
-      }
-      return env.ASSETS.fetch(request);
-    }
+/* ---------------- Groq chat ---------------- */
 
-    if (request.method !== 'POST') {
-      return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
-    }
+function modelQueue(env) {
+  const queue = [];
+  if (env && env.GROQ_MODEL) queue.push(env.GROQ_MODEL);
+  queue.push(DEFAULT_MODEL);
+  MODEL_FALLBACKS.forEach((m) => queue.push(m));
+  return queue.filter((m, i) => queue.indexOf(m) === i);
+}
 
-    let payload;
-    try {
-      payload = await request.json();
-    } catch (e) {
-      return json({ reply: 'Sir, that request was not valid JSON.' }, 400);
-    }
+async function handleChat(request, env) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch (e) {
+    return json({ reply: 'Sir, that request was not valid JSON.' }, 400);
+  }
 
-    const message = clean(payload && payload.message);
-    if (!message) {
-      return json({ reply: 'Sir, I heard nothing to work with.' }, 400);
-    }
+  const message = clean(payload && payload.message);
+  if (!message) {
+    return json({ reply: 'Sir, I heard nothing to work with.' }, 400);
+  }
 
-    if (!env || !env.GROQ_API_KEY) {
-      return json({ reply: 'Sir, my uplink has no key configured. Set GROQ_API_KEY.' }, 500);
-    }
+  if (!env || !env.GROQ_API_KEY) {
+    return json({ reply: 'Sir, my uplink has no key configured. Set GROQ_API_KEY.' }, 500);
+  }
 
-    const messages = [
-      { role: 'system', content: SYSTEM_PROMPT },
-      ...sanitiseHistory(payload.history),
-      { role: 'user', content: message.slice(0, 1000) }
-    ];
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    ...sanitiseHistory(payload.history),
+    { role: 'user', content: message.slice(0, 1000) }
+  ];
 
+  const models = modelQueue(env);
+  let last = { status: 0, detail: '', model: models[0] };
+
+  for (const model of models) {
     let upstream;
     try {
       upstream = await fetch(GROQ_URL, {
@@ -94,7 +108,7 @@ export default {
           Authorization: 'Bearer ' + env.GROQ_API_KEY
         },
         body: JSON.stringify({
-          model: env.GROQ_MODEL || DEFAULT_MODEL,
+          model,
           messages,
           temperature: 0.7,
           max_tokens: 220,
@@ -102,13 +116,22 @@ export default {
         })
       });
     } catch (e) {
-      return json({ reply: 'Sir, I cannot reach the core right now.' }, 502);
+      return json({ reply: 'Sir, I cannot reach the core right now.', detail: 'network' }, 502);
     }
 
     if (!upstream.ok) {
       const detail = await upstream.text().catch(() => '');
+      last = { status: upstream.status, detail: detail.slice(0, 400), model };
+      /* a retired/renamed model is worth retrying with the next one; a bad key
+         or a rate limit is not */
+      const retryable = upstream.status === 400 || upstream.status === 404;
+      if (retryable && models.indexOf(model) < models.length - 1) continue;
       return json(
-        { reply: 'Sir, the core rejected my request (' + upstream.status + ').', detail: detail.slice(0, 400) },
+        {
+          reply: 'Sir, the core rejected my request (' + upstream.status + ').',
+          detail: detail.slice(0, 400),
+          model
+        },
         502
       );
     }
@@ -127,6 +150,125 @@ export default {
       return json({ reply: 'Sir, the core had nothing to say.' }, 502);
     }
 
-    return json({ reply });
+    return json({ reply, model });
+  }
+
+  return json(
+    { reply: 'Sir, the core rejected my request (' + last.status + ').', detail: last.detail, model: last.model },
+    502
+  );
+}
+
+/* ---------------- Fish Audio speech ---------------- */
+
+async function handleTts(request, env) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch (e) {
+    return json({ error: 'Request body must be JSON.' }, 400);
+  }
+
+  const text = clean(payload && payload.text).slice(0, 600);
+  if (!text) return json({ error: 'No text to speak.' }, 400);
+
+  if (!env || !env.FISH_API_KEY) {
+    return json({ error: 'FISH_API_KEY is not configured on this Worker.' }, 500);
+  }
+
+  const body = {
+    text,
+    format: 'mp3',
+    mp3_bitrate: 128,
+    chunk_length: 200
+  };
+  if (env.FISH_MODEL_ID) body.reference_id = env.FISH_MODEL_ID;
+
+  const models = [];
+  if (env.FISH_MODEL) models.push(env.FISH_MODEL);
+  FISH_MODELS.forEach((m) => models.push(m));
+  const queue = models.filter((m, i) => models.indexOf(m) === i);
+
+  let lastStatus = 0;
+  let lastDetail = '';
+
+  for (const model of queue) {
+    let upstream;
+    try {
+      upstream = await fetch(FISH_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + env.FISH_API_KEY,
+          'Content-Type': 'application/json',
+          model
+        },
+        body: JSON.stringify(body)
+      });
+    } catch (e) {
+      return json({ error: 'Cannot reach Fish Audio.', detail: 'network' }, 502);
+    }
+
+    if (upstream.ok) {
+      const type = upstream.headers.get('Content-Type') || 'audio/mpeg';
+      return new Response(upstream.body, {
+        status: 200,
+        headers: Object.assign(
+          {
+            'Content-Type': type.indexOf('audio') === 0 ? type : 'audio/mpeg',
+            'Cache-Control': 'no-store',
+            'X-Jarvis-Voice-Model': model
+          },
+          CORS
+        )
+      });
+    }
+
+    lastStatus = upstream.status;
+    lastDetail = (await upstream.text().catch(() => '')).slice(0, 300);
+
+    /* 402 = no credit for this model, 400/404 = model unavailable:
+       both are worth trying with the fallback model */
+    if (upstream.status === 401) break;
+  }
+
+  return json(
+    {
+      error: 'Fish Audio rejected the request.',
+      status: lastStatus,
+      detail: lastDetail
+    },
+    502
+  );
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS });
+    }
+
+    const url = new URL(request.url);
+    const isTts = /\/tts\/?$/.test(url.pathname);
+
+    if (isTts && request.method === 'POST') {
+      return handleTts(request, env);
+    }
+
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (!env || !env.ASSETS) {
+        return json({ reply: 'Sir, my static assets are not bound to this Worker.' }, 500);
+      }
+      return env.ASSETS.fetch(request);
+    }
+
+    if (request.method !== 'POST') {
+      return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
+    }
+
+    if (isTts) {
+      return json({ error: 'Use POST for speech.' }, 405);
+    }
+
+    return handleChat(request, env);
   }
 };
