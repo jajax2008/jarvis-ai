@@ -11,7 +11,8 @@
 <meta name="apple-mobile-web-app-title" content="J.A.R.V.I.S.">
 <title>J.A.R.V.I.S.</title>
 <link id="manifest" rel="manifest" href="manifest.json">
-<link id="appleIcon" rel="apple-touch-icon">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link id="appleIcon" rel="apple-touch-icon" sizes="512x512" href="./icon-512.png">
 <style>
   :root{
     --cyan:#00e6ff;
@@ -1375,10 +1376,13 @@
   }
 
   function setupManifest() {
-    /* manifest.json is a real file now; only the iOS touch icon is generated */
+    /* manifest.json and both icons are real files now; only fall back to a
+       generated touch icon if the static href above was cleared. */
     var apple = document.getElementById('appleIcon');
-    var small = makeIcon(192);
-    if (apple && small) apple.href = small;
+    if (apple && !apple.getAttribute('href')) {
+      var small = makeIcon(192);
+      if (small) apple.href = small;
+    }
   }
 
   /* ---------------- boot ---------------- */
