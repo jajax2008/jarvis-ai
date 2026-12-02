@@ -52,6 +52,13 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS });
     }
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (!env || !env.ASSETS) {
+        return json({ reply: 'Sir, my static assets are not bound to this Worker.' }, 500);
+      }
+      return env.ASSETS.fetch(request);
+    }
+
     if (request.method !== 'POST') {
       return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
     }
