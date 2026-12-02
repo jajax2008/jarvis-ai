@@ -1,0 +1,1405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="J.A.R.V.I.S.">
+<title>J.A.R.V.I.S.</title>
+<link id="manifest" rel="manifest" href="manifest.json">
+<link id="appleIcon" rel="apple-touch-icon">
+<style>
+  :root{
+    --cyan:#00e6ff;
+    --cyan-dim:#59d8ef;
+    --gold:#ffc340;
+    --bg:#000000;
+    --pad-b:calc(16px + env(safe-area-inset-bottom));
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{
+    margin:0;padding:0;height:100%;width:100%;
+    background:var(--bg);overflow:hidden;
+    overscroll-behavior:none;
+  }
+  body{
+    font-family:ui-monospace,"SF Mono","Roboto Mono",Menlo,Consolas,monospace;
+    color:#bfefff;
+    user-select:none;-webkit-user-select:none;
+    touch-action:manipulation;
+  }
+  #viz{
+    position:fixed;inset:0;width:100%;height:100%;
+    display:block;background:#000;
+  }
+
+  /* ---------- top HUD ---------- */
+  .hud{
+    position:fixed;left:0;right:0;top:0;
+    padding:calc(18px + env(safe-area-inset-top)) 16px 0;
+    display:flex;flex-direction:column;align-items:center;gap:12px;
+    pointer-events:none;z-index:2;
+  }
+  .brand{
+    font-size:11px;letter-spacing:.46em;text-transform:uppercase;
+    color:var(--cyan-dim);opacity:.8;text-indent:.46em;
+  }
+  .pill{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:9px 15px;border-radius:999px;
+    border:1px solid rgba(0,230,255,.34);
+    background:rgba(0,18,24,.6);
+    font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;
+    color:#8fe9ff;white-space:nowrap;
+    transition:border-color .25s,color .25s,background .25s;
+  }
+  .pill .dot{
+    width:6px;height:6px;border-radius:50%;
+    background:#00e6ff;flex:0 0 auto;
+    opacity:.55;
+  }
+  .pill.on .dot{opacity:1;animation:breathe 2.4s ease-in-out infinite}
+  .pill.gold{
+    border-color:rgba(255,195,64,.55);
+    background:rgba(26,19,0,.6);
+    color:#ffd98a;
+  }
+  .pill.gold .dot{background:var(--gold);opacity:1;animation:breathe 1s ease-in-out infinite}
+  @keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
+
+  /* ---------- bottom controls ---------- */
+  .controls{
+    position:fixed;left:0;right:0;bottom:0;
+    padding:0 18px var(--pad-b);
+    display:flex;flex-direction:column;align-items:center;gap:14px;
+    z-index:3;
+  }
+  #transcript{
+    max-width:520px;width:100%;
+    min-height:0;
+    font-size:12.5px;line-height:1.5;letter-spacing:.03em;
+    color:#d9f8ff;
+    background:rgba(0,20,26,.55);
+    border:1px solid rgba(0,230,255,.22);
+    border-radius:12px;
+    padding:0 14px;max-height:0;overflow:hidden;opacity:0;
+    transition:max-height .28s ease,opacity .28s ease,padding .28s ease;
+    text-align:left;word-break:break-word;
+  }
+  #transcript.show{
+    max-height:132px;opacity:1;padding:11px 14px;
+    overflow-y:auto;
+  }
+  #transcript .label{
+    display:block;font-size:9.5px;letter-spacing:.24em;
+    color:#5fc9de;text-transform:uppercase;margin-bottom:5px;
+  }
+  #transcript .text{color:#eafcff}
+  #transcript .text.final{color:#ffffff;font-weight:600}
+
+  #startBtn{
+    appearance:none;border:1px solid rgba(0,230,255,.55);
+    background:rgba(0,24,30,.55);
+    color:#bdf5ff;
+    font:inherit;font-size:13px;letter-spacing:.24em;text-transform:uppercase;
+    padding:15px 30px;border-radius:999px;min-height:52px;
+    cursor:pointer;transition:background .2s,border-color .2s,color .2s,transform .1s;
+    white-space:nowrap;
+  }
+  #startBtn:active{transform:scale(.98);background:rgba(0,60,72,.7)}
+  #startBtn:disabled{opacity:.5}
+  #startBtn.on{
+    border-color:rgba(255,195,64,.7);
+    color:#ffd98a;background:rgba(28,20,0,.55);
+  }
+
+  .settings{
+    display:flex;flex-direction:column;align-items:center;gap:12px;
+    width:100%;max-width:520px;
+  }
+  .seg{
+    display:flex;border:1px solid rgba(0,230,255,.28);
+    border-radius:999px;overflow:hidden;
+    background:rgba(0,16,21,.5);
+  }
+  .seg button{
+    appearance:none;border:0;background:transparent;
+    color:#7fd7e9;font:inherit;font-size:10px;letter-spacing:.13em;
+    text-transform:uppercase;padding:11px 15px;min-height:44px;
+    cursor:pointer;white-space:nowrap;transition:background .2s,color .2s;
+  }
+  .seg button[aria-pressed="true"]{
+    background:rgba(0,230,255,.16);color:#d9fbff;
+  }
+  .seg button + button{border-left:1px solid rgba(0,230,255,.2)}
+
+  .sliderRow{
+    display:flex;align-items:center;gap:12px;width:100%;
+    font-size:10px;letter-spacing:.16em;text-transform:uppercase;
+    color:#6fcede;
+  }
+  .sliderRow input[type="range"]{
+    -webkit-appearance:none;appearance:none;flex:1 1 auto;
+    height:26px;background:transparent;margin:0;
+    accent-color:var(--cyan);
+  }
+  .sliderRow input[type="range"]::-webkit-slider-runnable-track{
+    height:2px;background:rgba(0,230,255,.28);border-radius:2px;
+  }
+  .sliderRow input[type="range"]::-webkit-slider-thumb{
+    -webkit-appearance:none;appearance:none;
+    width:22px;height:22px;margin-top:-10px;border-radius:50%;
+    background:#001014;border:2px solid var(--cyan);
+    box-shadow:0 0 0 4px rgba(0,230,255,.12);
+  }
+  .sliderRow input[type="range"]::-moz-range-track{
+    height:2px;background:rgba(0,230,255,.28);
+  }
+  .sliderRow input[type="range"]::-moz-range-thumb{
+    width:20px;height:20px;border-radius:50%;
+    background:#001014;border:2px solid var(--cyan);
+  }
+  #sensVal{
+    min-width:2.6em;text-align:right;color:#a8edff;
+    font-variant-numeric:tabular-nums;letter-spacing:.06em;
+  }
+
+  #hint{
+    font-size:10.5px;letter-spacing:.08em;line-height:1.5;
+    color:#79cbd9;text-align:center;max-width:420px;min-height:1.5em;
+    padding:0 6px;
+  }
+  #hint.error{color:#ffb4a8}
+
+  @media (min-height:760px){
+    .controls{gap:16px}
+  }
+</style>
+</head>
+<body>
+
+<canvas id="viz" aria-hidden="true"></canvas>
+
+<div class="hud">
+  <div class="brand">J.A.R.V.I.S.</div>
+  <div id="pill" class="pill" role="status" aria-live="polite">
+    <span class="dot"></span><span id="pillText">STANDBY — PRESS START</span>
+  </div>
+</div>
+
+<div class="controls">
+  <div id="transcript" aria-live="polite">
+    <span class="label">Voice channel</span>
+    <span id="transcriptText" class="text"></span>
+  </div>
+
+  <button id="startBtn" type="button">Start Standby</button>
+
+  <div class="settings">
+    <div class="seg" role="group" aria-label="Snap mode">
+      <button id="modeSingle" type="button" data-mode="single" aria-pressed="true">Single Snap</button>
+      <button id="modeDouble" type="button" data-mode="double" aria-pressed="false">Double Snap &lt;800ms</button>
+    </div>
+
+    <div class="sliderRow">
+      <label for="sens">Sensitivity</label>
+      <input id="sens" type="range" min="0" max="100" step="1" value="50">
+      <span id="sensVal">50</span>
+    </div>
+
+    <div id="hint"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TAU = Math.PI * 2;
+  var CYAN = [0, 230, 255];
+  var GOLD = [255, 195, 64];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var canvas = $('viz');
+  var ctx2d = canvas.getContext('2d', { alpha: false });
+  var pillEl = $('pill'), pillText = $('pillText');
+  var startBtn = $('startBtn');
+  var sensEl = $('sens');
+  var sensVal = $('sensVal');
+  var hintEl = $('hint');
+  var transcriptEl = $('transcript');
+  var transcriptText = $('transcriptText');
+
+  var W = 360, H = 640, DPR = 1;
+
+  var state = {
+    running: false,
+    armed: false,
+    waking: false,
+    listening: false,
+    mode: 'single',
+    sens: 50,
+
+    ctx: null,
+    analyser: null,
+    freq: null,
+    stream: null,
+    sampleRate: 48000,
+    binHz: 187.5,
+
+    timer: 0,
+    level: 0,
+    floor: 6,
+    cand: null,
+    lastFire: 0,
+    pendingFirst: 0,
+    pendingTimer: 0,
+
+    wakeUntil: 0,
+    wakeStart: 0,
+    wakeMix: 0,
+
+    spectrum: new Float32Array(48),
+    barBins: new Int32Array(48),
+
+    recognizer: null,
+    wakeLock: null,
+    voices: [],
+    error: false
+  };
+
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  function rgba(c, a) {
+    return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')';
+  }
+
+  function mixColor(a, b, t) {
+    return [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t
+    ];
+  }
+
+  /* ---------------- UI helpers ---------------- */
+
+  function setPill(text, tone) {
+    pillText.textContent = text;
+    pillEl.classList.toggle('gold', tone === 'gold');
+    pillEl.classList.toggle('on', tone === 'gold' || tone === 'wake' || tone === 'live');
+  }
+
+  function resetPill() {
+    if (!state.running) { setPill('STANDBY — PRESS START'); return; }
+    if (state.listening || state.waking) { setPill('LISTENING', 'wake'); return; }
+    setPill('STANDBY — SNAP TO WAKE', 'live');
+  }
+
+  function setHint(text, isError) {
+    hintEl.textContent = text || '';
+    hintEl.classList.toggle('error', !!isError);
+  }
+
+  function showTranscript(text) {
+    transcriptText.textContent = text;
+    transcriptEl.classList.add('show');
+  }
+
+  function markTranscriptFinal() {
+    transcriptText.classList.add('final');
+  }
+
+  function clearTranscript() {
+    transcriptText.textContent = '';
+    transcriptText.classList.remove('final');
+    transcriptEl.classList.remove('show');
+  }
+
+  /* ---------------- canvas sizing ---------------- */
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = Math.max(1, canvas.clientWidth || window.innerWidth);
+    H = Math.max(1, canvas.clientHeight || window.innerHeight);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx2d.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+
+  window.addEventListener('resize', resize, { passive: true });
+  window.addEventListener('orientationchange', function () {
+    setTimeout(resize, 250);
+  }, { passive: true });
+
+  /* ---------------- audio analysis ---------------- */
+
+  function buildBars() {
+    var minF = 90, maxF = 11000;
+    for (var i = 0; i < 48; i++) {
+      var f = minF * Math.pow(maxF / minF, i / 47);
+      var idx = Math.round(f / state.binHz);
+      state.barBins[i] = clamp(idx, 1, state.freq.length - 1);
+    }
+  }
+
+  function analyze() {
+    var a = state.analyser;
+    if (!a || !state.freq) return;
+
+    a.getByteFrequencyData(state.freq);
+    var f = state.freq;
+    var n = f.length;
+    var allSum = 0, hiSum = 0, hiN = 0, i, v;
+
+    for (i = 1; i < n; i++) {
+      v = f[i];
+      allSum += v;
+      if (i * state.binHz >= 2000 && i * state.binHz <= 5500) {
+        hiSum += v; hiN++;
+      }
+    }
+
+    var all = allSum / Math.max(1, n - 1);
+    var hi = hiN ? hiSum / hiN : 0;
+    var concRatio = hi / Math.max(all, 1);
+
+    state.level += (all / 220 - state.level) * 0.4;
+    if (state.level < 0) state.level = 0;
+    if (state.level > 1) state.level = 1;
+
+    for (i = 0; i < 48; i++) {
+      var cand = f[state.barBins[i]] / 255;
+      state.spectrum[i] += (cand - state.spectrum[i]) * 0.35;
+    }
+
+    var now = performance.now();
+
+    /* ------- 3-gate transient snap detection ------- */
+    if (state.running && state.armed && !state.waking && !state.listening) {
+      var ratio = hi / Math.max(state.floor, 1);
+      /* sensitivity 0..100 maps threshold 5.25 .. 1.75 */
+      var thresh = 3.5 * (1.5 - state.sens / 100);
+
+      var gate1 = ratio >= thresh;        /* >3.5x rolling ambient floor */
+      var gate2 = concRatio > 1.30;       /* concentrated in 2k–5.5k */
+      var gate3 = hi > 18;                /* meaningful absolute energy */
+
+      if (state.cand) {
+        if (hi > state.cand.peak) state.cand.peak = hi;
+        var dt = now - state.cand.t0;
+        if (hi <= state.cand.peak * 0.5 && dt >= 8) {
+          var peak = state.cand.peak;
+          state.cand = null;
+          fireSnap(now, peak);
+        } else if (dt > 50) {
+          /* sustained noise, not a transient: poison the floor */
+          state.floor = Math.max(state.floor, hi * 0.75);
+          state.cand = null;
+        }
+      } else if (gate1 && gate2 && gate3 && (now - state.lastFire) > 220) {
+        state.cand = { t0: now, peak: hi };
+      }
+    }
+
+    /* slowly follow ambient floor while no candidate is active */
+    if (!state.cand && hi < state.floor * 1.8) {
+      state.floor += (hi - state.floor) * 0.05;
+    }
+    state.floor = clamp(state.floor, 1.5, 90);
+  }
+
+  function startAnalysisLoop() {
+    stopAnalysisLoop();
+    state.timer = window.setInterval(analyze, 12);
+  }
+
+  function stopAnalysisLoop() {
+    if (state.timer) { clearInterval(state.timer); state.timer = 0; }
+  }
+
+  /* ---------------- snap handling ---------------- */
+
+  function fireSnap(now, peak) {
+    state.lastFire = now;
+    state.floor = Math.max(state.floor, peak * 0.7);
+
+    if (state.mode === 'double') {
+      if (state.pendingFirst && now - state.pendingFirst <= 800) {
+        clearTimeout(state.pendingTimer);
+        state.pendingFirst = 0;
+        setHint('Double snap confirmed.');
+        wake();
+      } else {
+        state.pendingFirst = now;
+        setPill('SNAP 1 OF 2', 'gold');
+        setHint('Second snap within 0.8s…');
+        clearTimeout(state.pendingTimer);
+        state.pendingTimer = setTimeout(function () {
+          state.pendingFirst = 0;
+          setHint('');
+          resetPill();
+        }, 800);
+      }
+    } else {
+      wake();
+    }
+  }
+
+  /* ---------------- wake sequence ---------------- */
+
+  function wake() {
+    if (!state.running || state.waking) return;
+    state.waking = true;
+    state.armed = false;
+    state.wakeUntil = performance.now() + 7000;
+    state.wakeStart = performance.now();
+
+    setPill('LISTENING', 'wake');
+    setHint('');
+    clearTranscript();
+
+    try {
+      if (navigator.vibrate) navigator.vibrate([30, 50, 30]);
+    } catch (e) { /* ignore */ }
+
+    playChime();
+
+    speak('Online and ready.').then(function () {
+      if (!state.waking) return;
+      startRecognition();
+    });
+  }
+
+  function endWake() {
+    state.waking = false;
+    state.listening = false;
+    state.wakeUntil = performance.now() + 900;
+    state.armed = state.running;
+
+    var r = state.recognizer;
+    state.recognizer = null;
+    if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
+
+    resetPill();
+  }
+
+  /* ---------------- speech synthesis ---------------- */
+
+  function loadVoices() {
+    try {
+      state.voices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+    } catch (e) { state.voices = []; }
+  }
+
+  function pickVoice() {
+    if (!state.voices.length) loadVoices();
+    var best = null, bestScore = -1;
+
+    for (var i = 0; i < state.voices.length; i++) {
+      var v = state.voices[i];
+      var name = (v.name || '').toLowerCase();
+      var lang = (v.lang || '').toLowerCase();
+      var score = 0;
+
+      if (lang.indexOf('en-gb') === 0) score += 6;
+      else if (lang.indexOf('en') === 0) score += 2;
+      else continue;
+
+      if (/male|daniel|arthur|george|ryan|oliver|brian|guy|thomas|james/.test(name)) score += 4;
+      if (/female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy/.test(name)) score -= 5;
+      if (/google uk english male/.test(name)) score += 3;
+
+      if (score > bestScore) { bestScore = score; best = v; }
+    }
+    return best;
+  }
+
+  function speak(text) {
+    return new Promise(function (resolve) {
+      var synth = window.speechSynthesis;
+      if (!synth) { resolve(); return; }
+
+      var done = false;
+      var finish = function () {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+
+      try {
+        var utter = new SpeechSynthesisUtterance(text);
+        var voice = pickVoice();
+        if (voice) utter.voice = voice;
+        utter.lang = voice && voice.lang ? voice.lang : 'en-GB';
+        utter.rate = 0.98;
+        utter.pitch = 0.82;
+        utter.volume = 1;
+        utter.onend = finish;
+        utter.onerror = finish;
+
+        synth.cancel();
+        synth.speak(utter);
+        setTimeout(finish, 3200);
+      } catch (e) {
+        finish();
+      }
+    });
+  }
+
+  function cancelSpeech() {
+    try {
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------------- activation chime ---------------- */
+
+  function playChime() {
+    var ac = state.ctx;
+    if (!ac) return;
+    var t0 = ac.currentTime + 0.01;
+
+    var master = ac.createGain();
+    master.gain.setValueAtTime(0.0001, t0);
+    master.gain.linearRampToValueAtTime(0.42, t0 + 0.03);
+    master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
+    master.connect(ac.destination);
+
+    /* rising sci-fi sweep */
+    var sweep = ac.createOscillator();
+    var sweepFilter = ac.createBiquadFilter();
+    var sweepGain = ac.createGain();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(140, t0);
+    sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
+    sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
+    sweepFilter.type = 'lowpass';
+    sweepFilter.Q.value = 7;
+    sweepFilter.frequency.setValueAtTime(420, t0);
+    sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
+    sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
+    sweepGain.gain.setValueAtTime(0.0001, t0);
+    sweepGain.gain.linearRampToValueAtTime(0.26, t0 + 0.05);
+    sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
+    sweep.connect(sweepFilter);
+    sweepFilter.connect(sweepGain);
+    sweepGain.connect(master);
+    sweep.start(t0);
+    sweep.stop(t0 + 1.45);
+
+    /* bell arpeggio */
+    var notes = [1046.5, 1318.5, 1568.0, 2093.0];
+    notes.forEach(function (freq, i) {
+      var start = t0 + 0.06 + i * 0.085;
+      var osc = ac.createOscillator();
+      var g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(0.10, start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(start);
+      osc.stop(start + 1.0);
+    });
+
+    /* sub thump */
+    var sub = ac.createOscillator();
+    var subGain = ac.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(95, t0);
+    sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
+    subGain.gain.setValueAtTime(0.0001, t0);
+    subGain.gain.linearRampToValueAtTime(0.3, t0 + 0.015);
+    subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
+    sub.connect(subGain);
+    subGain.connect(master);
+    sub.start(t0);
+    sub.stop(t0 + 0.45);
+  }
+
+  /* ================= J.A.R.V.I.S. command layer ================= */
+
+  /* Replace this with your deployed Worker URL. */
+  var WORKER_URL = 'https://jarvis-brain.jasper-esclamado02.workers.dev';
+
+  var jarvisHistory = [];
+  var jarvisBusy = false;
+  var torchStream = null;
+  var timerId = 0;
+
+  /* stop() and wake() are called by name inside this file, so re-binding them
+     here lets the command layer release the torch and stay silent while it
+     speaks without touching the detector or the UI. */
+  var baseStop = stop;
+  stop = function () {
+    torchOff();
+    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    jarvisBusy = false;
+    baseStop();
+  };
+
+  var baseWake = wake;
+  wake = function () {
+    if (jarvisBusy) return;
+    baseWake();
+  };
+
+  function normalize(text) {
+    return String(text || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function sayReply(text) {
+    jarvisBusy = true;
+    state.armed = false;
+    return speak(text).then(function () {
+      jarvisBusy = false;
+      if (state.running && !state.waking) {
+        state.armed = true;
+        resetPill();
+        setPill('STANDBY — SNAP TO WAKE', 'live');
+      }
+    }, function () {
+      jarvisBusy = false;
+    });
+  }
+
+  /* ---- local: torch ---- */
+
+  function torchOff() {
+    var stream = torchStream;
+    torchStream = null;
+    if (!stream) return;
+    try {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+    } catch (e) { /* ignore */ }
+  }
+
+  function torchSet(on) {
+    if (!on) {
+      if (!torchStream) { sayReply('The flashlight is already off, Sir.'); return; }
+      torchOff();
+      sayReply('Flashlight off, Sir.');
+      return;
+    }
+
+    if (torchStream) { sayReply('The flashlight is already on, Sir.'); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      sayReply('This device gives me no torch, Sir.');
+      return;
+    }
+
+    setHint('Reaching for the torch…');
+
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(function (stream) {
+      var track = stream.getVideoTracks()[0];
+      var caps = track && track.getCapabilities ? track.getCapabilities() : {};
+      if (!track || !caps.torch) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
+        sayReply('This camera has no torch, Sir.');
+        return;
+      }
+      torchStream = stream;
+      var applied = track.applyConstraints({ advanced: [{ torch: true }] });
+      if (applied && applied.catch) applied.catch(function () { /* ignore */ });
+      sayReply('Flashlight on, Sir.');
+    }).catch(function () {
+      sayReply('The camera would not cooperate, Sir.');
+    });
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') torchOff();
+  });
+
+  /* ---- local: system status ---- */
+
+  function systemStatus() {
+    setHint('Reading the telemetry…');
+    var battery = navigator.getBattery ? navigator.getBattery() : Promise.reject(new Error('no battery api'));
+
+    battery.then(function (b) {
+      var parts = [];
+      if (b) {
+        parts.push('power at ' + Math.round(b.level * 100) + ' per cent' + (b.charging ? ' and charging' : ''));
+      } else {
+        parts.push('battery telemetry is unavailable');
+      }
+      parts.push('the network uplink is ' + (navigator.onLine ? 'live' : 'down'));
+      sayReply('Sir, ' + parts.join(', and ') + '.');
+    }, function () {
+      sayReply('Sir, battery telemetry is unavailable, and the network uplink is ' + (navigator.onLine ? 'live.' : 'down.'));
+    });
+  }
+
+  /* ---- local: timer ---- */
+
+  function parseTimer(text) {
+    if (text.indexOf('timer') === -1) return 0;
+    var re = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)/g;
+    var total = 0;
+    var m;
+    while ((m = re.exec(text))) {
+      var n = parseFloat(m[1]);
+      if (!isFinite(n) || n <= 0) continue;
+      var unit = m[2].charAt(0);
+      if (unit === 'h') total += n * 3600000;
+      else if (unit === 'm') total += n * 60000;
+      else total += n * 1000;
+    }
+    if (total < 1000) return 0;
+    return Math.min(total, 12 * 3600000);
+  }
+
+  function timerLabel(ms) {
+    var secs = Math.round(ms / 1000);
+    if (secs < 120) return secs + (secs === 1 ? ' second' : ' seconds');
+    var mins = Math.round(secs / 60);
+    return mins + (mins === 1 ? ' minute' : ' minutes');
+  }
+
+  function startTimer(ms) {
+    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    var label = timerLabel(ms);
+
+    setHint('Timer running — ' + label + '.');
+    sayReply('Timer set for ' + label + ', Sir.');
+
+    timerId = setTimeout(function () {
+      timerId = 0;
+      try { if (navigator.vibrate) navigator.vibrate([220, 120, 220, 120, 220]); } catch (e) { /* ignore */ }
+      playChime();
+      clearTranscript();
+      showTranscript('TIMER — ' + label + ' elapsed');
+      markTranscriptFinal();
+      setHint('Timer complete — ' + label + '.');
+      speak('Sir, your ' + label + ' timer has elapsed.');
+    }, ms);
+  }
+
+  /* ---- routing ---- */
+
+  function runLocalCommand(text) {
+    if (/\b(flashlight|torch)\b/.test(text)) {
+      if (/\boff\b/.test(text)) { torchSet(false); return true; }
+      if (/\bon\b/.test(text)) { torchSet(true); return true; }
+    }
+
+    if (/\b(system status|status report|status check|battery status|battery check|battery level)\b/.test(text)) {
+      systemStatus();
+      return true;
+    }
+
+    var ms = parseTimer(text);
+    if (ms > 0) { startTimer(ms); return true; }
+
+    return false;
+  }
+
+  function askJarvis(text) {
+    if (!WORKER_URL || WORKER_URL.indexOf('example.workers.dev') !== -1) {
+      sayReply('My uplink is not configured yet, Sir.');
+      return;
+    }
+
+    jarvisBusy = true;
+    state.armed = false;
+    setHint('Contacting the core…');
+
+    fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, history: jarvisHistory })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      var reply = data && data.reply ? String(data.reply).trim() : '';
+      if (!reply) throw new Error('empty reply');
+
+      jarvisHistory.push({ role: 'user', content: text });
+      jarvisHistory.push({ role: 'assistant', content: reply });
+      if (jarvisHistory.length > 12) jarvisHistory = jarvisHistory.slice(-12);
+
+      setHint(reply);
+      return sayReply(reply);
+    }).catch(function (err) {
+      jarvisBusy = false;
+      setHint('Uplink error: ' + (err && err.message ? err.message : 'unknown') + '.', true);
+      return sayReply('My uplink is down, Sir.');
+    });
+  }
+
+  function handleCommand(raw) {
+    var text = normalize(raw);
+    if (!text) return;
+
+    /* the utterance is final — stop listening so the reply is not transcribed */
+    var r = state.recognizer;
+    state.recognizer = null;
+    state.listening = false;
+    if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
+
+    if (runLocalCommand(text)) return;
+    askJarvis(text);
+  }
+
+  /* ---------------- speech recognition ---------------- */
+
+  function startRecognition() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SR) {
+      setHint('Voice capture is not supported in this browser — snap detection is still live.', true);
+      endWake();
+      return;
+    }
+
+    var r;
+    try {
+      r = new SR();
+    } catch (e) {
+      setHint('Voice capture could not start.', true);
+      endWake();
+      return;
+    }
+
+    state.recognizer = r;
+    state.listening = true;
+    r.lang = 'en-GB';
+    r.interimResults = true;
+    r.continuous = false;
+    r.maxAlternatives = 1;
+
+    r.onstart = function () {
+      setPill('LISTENING', 'wake');
+    };
+
+    r.onresult = function (event) {
+      var text = '';
+      var isFinal = false;
+      for (var i = event.resultIndex; i < event.results.length; i++) {
+        text += event.results[i][0].transcript;
+        if (event.results[i].isFinal) isFinal = true;
+      }
+      text = text.trim();
+      if (text) showTranscript(text);
+      if (isFinal) {
+        markTranscriptFinal();
+        if (text) handleCommand(text);
+      }
+    };
+
+    r.onerror = function (event) {
+      var code = event && event.error ? event.error : 'unknown';
+      if (code === 'no-speech') {
+        setHint('No command heard — snap again to wake me.');
+      } else if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setHint('Microphone permission is required for voice commands.', true);
+      } else if (code === 'audio-capture') {
+        setHint('Microphone is busy with another app — close it and try again.', true);
+      } else if (code === 'network') {
+        setHint('Voice recognition needs a network connection.', true);
+      } else if (code === 'aborted') {
+        /* expected when stopping */
+      } else {
+        setHint('Voice capture interrupted (' + code + ').');
+      }
+    };
+
+    r.onend = function () {
+      state.listening = false;
+      if (state.waking) endWake();
+      else resetPill();
+    };
+
+    try {
+      r.start();
+    } catch (e) {
+      setHint('Voice capture could not start.', true);
+      endWake();
+    }
+  }
+
+  /* ---------------- wake lock ---------------- */
+
+  function requestWakeLock() {
+    if (!('wakeLock' in navigator) || !navigator.wakeLock) return Promise.resolve();
+    return navigator.wakeLock.request('screen').then(function (lock) {
+      state.wakeLock = lock;
+      lock.addEventListener('release', function () {
+        if (state.wakeLock === lock) state.wakeLock = null;
+      });
+    }).catch(function () { /* not fatal */ });
+  }
+
+  function releaseWakeLock() {
+    var lock = state.wakeLock;
+    state.wakeLock = null;
+    if (!lock) return;
+    try { lock.release(); } catch (e) { /* ignore */ }
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.running && !state.wakeLock) {
+      requestWakeLock();
+    }
+  });
+
+  /* ---------------- start / stop ---------------- */
+
+  function cleanupAudio() {
+    stopAnalysisLoop();
+
+    if (state.recognizer) {
+      try { state.recognizer.abort(); } catch (e) { /* ignore */ }
+      state.recognizer = null;
+    }
+
+    if (state.stream) {
+      try {
+        state.stream.getTracks().forEach(function (track) { track.stop(); });
+      } catch (e) { /* ignore */ }
+      state.stream = null;
+    }
+
+    if (state.ctx) {
+      try { state.ctx.close(); } catch (e) { /* ignore */ }
+      state.ctx = null;
+    }
+
+    state.analyser = null;
+    state.freq = null;
+    state.level = 0;
+    state.spectrum.fill(0);
+  }
+
+  function stop() {
+    if (!state.running) return;
+
+    state.running = false;
+    state.armed = false;
+    state.waking = false;
+    state.listening = false;
+    state.cand = null;
+    state.pendingFirst = 0;
+    state.wakeUntil = 0;
+    clearTimeout(state.pendingTimer);
+
+    cancelSpeech();
+    releaseWakeLock();
+    cleanupAudio();
+
+    startBtn.textContent = 'Start Standby';
+    startBtn.classList.remove('on');
+    setPill('STANDBY — PRESS START');
+    setHint('');
+    clearTranscript();
+  }
+
+  function start() {
+    if (state.running) { stop(); return; }
+
+    startBtn.disabled = true;
+    setHint('Requesting microphone…');
+
+    var AC = window.AudioContext || window.webkitAudioContext;
+
+    if (!window.isSecureContext) {
+      setHint('Microphone needs HTTPS (or localhost). Open this page over a secure connection.', true);
+      startBtn.disabled = false;
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setHint('Microphone capture is not available in this browser.', true);
+      startBtn.disabled = false;
+      return;
+    }
+    if (!AC) {
+      setHint('Web Audio is not available in this browser.', true);
+      startBtn.disabled = false;
+      return;
+    }
+
+    var audioCtx;
+    try {
+      audioCtx = new AC({ latencyHint: 'interactive' });
+    } catch (e) {
+      audioCtx = new AC();
+    }
+    state.ctx = audioCtx;
+    state.error = false;
+
+    /* unlock audio + speech inside this user gesture */
+    var unlock = audioCtx.resume ? audioCtx.resume() : Promise.resolve();
+
+    unlock.then(function () {
+      try {
+        if (window.speechSynthesis) {
+          var u = new SpeechSynthesisUtterance(' ');
+          u.volume = 0;
+          window.speechSynthesis.speak(u);
+        }
+      } catch (e) { /* ignore */ }
+
+      return navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1
+        }
+      });
+    }).then(function (stream) {
+      state.stream = stream;
+
+      var source = audioCtx.createMediaStreamSource(stream);
+      var analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.15;
+
+      state.analyser = analyser;
+      state.freq = new Uint8Array(analyser.frequencyBinCount);
+      state.sampleRate = audioCtx.sampleRate || 48000;
+      state.binHz = state.sampleRate / analyser.fftSize;
+
+      source.connect(analyser);
+      state.source = source;
+
+      buildBars();
+
+      state.running = true;
+      state.armed = true;
+      state.floor = 6;
+      state.cand = null;
+      state.lastFire = 0;
+      state.pendingFirst = 0;
+      state.wakeMix = 0;
+
+      startAnalysisLoop();
+      requestWakeLock();
+
+      startBtn.textContent = 'Stop Standby';
+      startBtn.classList.add('on');
+      setHint(state.mode === 'double'
+        ? 'Listening for a double finger snap…'
+        : 'Listening for a finger snap…');
+      resetPill();
+      setPill('STANDBY — SNAP TO WAKE', 'live');
+    }).catch(function (err) {
+      var name = err && err.name ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        setHint('Microphone permission was denied. Allow it in Chrome settings, then tap Start again.', true);
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setHint('No microphone found on this device.', true);
+      } else if (name === 'NotReadableError') {
+        setHint('The microphone is in use by another app.', true);
+      } else {
+        setHint('Could not start audio capture. Tap Start Standby to retry.', true);
+      }
+      cleanupAudio();
+      state.running = false;
+      state.armed = false;
+    }).then(function () {
+      startBtn.disabled = false;
+    });
+  }
+
+  startBtn.addEventListener('click', start);
+
+  /* ---------------- settings ---------------- */
+
+  document.querySelectorAll('.seg button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.mode = btn.getAttribute('data-mode');
+      document.querySelectorAll('.seg button').forEach(function (b) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      });
+      state.pendingFirst = 0;
+      clearTimeout(state.pendingTimer);
+      if (state.running && !state.waking) {
+        setHint(state.mode === 'double'
+          ? 'Listening for a double finger snap (within 0.8s)…'
+          : 'Listening for a finger snap…');
+        resetPill();
+        setPill('STANDBY — SNAP TO WAKE', 'live');
+      }
+    });
+  });
+
+  sensEl.addEventListener('input', function () {
+    state.sens = Number(sensEl.value) || 0;
+    sensVal.textContent = String(state.sens);
+  });
+
+  sensEl.addEventListener('change', function () {
+    state.floor = clamp(state.floor, 1.5, 90);
+  });
+
+  /* ---------------- render loop ---------------- */
+
+  function draw(t, now) {
+    var level = state.level;
+    var wakeMix = state.wakeMix;
+
+    ctx2d.fillStyle = '#000000';
+    ctx2d.fillRect(0, 0, W, H);
+
+    var cx = W / 2;
+    var cy = H * 0.42;
+    var R = Math.min(W * 0.9, H * 0.62) * 0.33;
+    if (R < 46) R = 46;
+
+    var c = mixColor(CYAN, GOLD, wakeMix);
+    var pulse = 1 + level * 0.07 + wakeMix * (0.018 + 0.035 * Math.sin(t * 0.014));
+    var breath = 0.5 + 0.5 * Math.sin(t * 0.0011);
+
+    /* halo */
+    var haloR = R * 1.55 * pulse;
+    var halo = ctx2d.createRadialGradient(cx, cy, R * 0.12, cx, cy, haloR);
+    halo.addColorStop(0, rgba(c, 0.09 + 0.2 * level + 0.07 * wakeMix));
+    halo.addColorStop(0.45, rgba(c, 0.04 + 0.09 * level));
+    halo.addColorStop(1, rgba(c, 0));
+    ctx2d.fillStyle = halo;
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, haloR, 0, TAU);
+    ctx2d.fill();
+
+    /* idle breathing core glow before start */
+    if (!state.running) {
+      var idle = ctx2d.createRadialGradient(cx, cy, 0, cx, cy, R * 0.9);
+      idle.addColorStop(0, rgba(CYAN, 0.10 + 0.06 * breath));
+      idle.addColorStop(1, rgba(CYAN, 0));
+      ctx2d.fillStyle = idle;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, R * 0.9, 0, TAU);
+      ctx2d.fill();
+    }
+
+    /* wake shockwave */
+    if (wakeMix > 0.01 && state.wakeStart) {
+      var age = (now - state.wakeStart) / 1000;
+      if (age >= 0 && age < 1.6) {
+        var p = age / 1.6;
+        ctx2d.strokeStyle = rgba(GOLD, (1 - p) * 0.5 * wakeMix);
+        ctx2d.lineWidth = Math.max(1, R * 0.012 * (1 - p));
+        ctx2d.beginPath();
+        ctx2d.arc(cx, cy, R * (0.6 + p * 1.6), 0, TAU);
+        ctx2d.stroke();
+      }
+    }
+
+    /* outer segmented ring */
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    ctx2d.rotate(t * 0.00022);
+    var segs = 60;
+    ctx2d.lineWidth = Math.max(1, R * 0.016);
+    ctx2d.lineCap = 'butt';
+    for (var i = 0; i < segs; i++) {
+      if (i % 5 === 0) continue;
+      var a0 = (i / segs) * TAU;
+      var a1 = ((i + 0.62) / segs) * TAU;
+      ctx2d.strokeStyle = rgba(c, 0.4 + 0.34 * level + 0.18 * wakeMix);
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, R * pulse, a0, a1);
+      ctx2d.stroke();
+    }
+    ctx2d.restore();
+
+    /* thin containment ring + ticks */
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    ctx2d.rotate(-t * 0.00012);
+    ctx2d.strokeStyle = rgba(c, 0.34);
+    ctx2d.lineWidth = 1;
+    ctx2d.beginPath();
+    ctx2d.arc(0, 0, R * 1.12 * pulse, 0, TAU);
+    ctx2d.stroke();
+    for (var k = 0; k < 4; k++) {
+      var ka = (k / 4) * TAU;
+      ctx2d.strokeStyle = rgba(c, 0.55);
+      ctx2d.lineWidth = Math.max(1, R * 0.008);
+      ctx2d.beginPath();
+      ctx2d.moveTo(Math.cos(ka) * R * 1.07 * pulse, Math.sin(ka) * R * 1.07 * pulse);
+      ctx2d.lineTo(Math.cos(ka) * R * 1.17 * pulse, Math.sin(ka) * R * 1.17 * pulse);
+      ctx2d.stroke();
+    }
+    ctx2d.restore();
+
+    /* audio spectrum bars (radial, 48) */
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    var bars = 48;
+    ctx2d.lineWidth = Math.max(1, R * 0.011);
+    ctx2d.lineCap = 'round';
+    for (var b = 0; b < bars; b++) {
+      var mag = clamp(state.spectrum[b] || 0, 0, 1);
+      var ang = (b / bars) * TAU - Math.PI / 2;
+      var r0 = R * 0.42 * pulse;
+      var r1 = r0 + R * (0.04 + 0.20 * mag) * (1 + wakeMix * 0.25);
+      ctx2d.strokeStyle = rgba(c, 0.18 + 0.7 * mag);
+      ctx2d.beginPath();
+      ctx2d.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+      ctx2d.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+      ctx2d.stroke();
+    }
+    ctx2d.restore();
+
+    /* coil ring — 12 trapezoids */
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    ctx2d.rotate(-t * 0.00042);
+    var coils = 12;
+    for (var q = 0; q < coils; q++) {
+      var ang0 = (q / coils) * TAU;
+      var w = (TAU / coils) * 0.3;
+      var inner = R * 0.6 * pulse;
+      var outer = R * 0.8 * pulse;
+      var amp = state.spectrum[(q * 4) % 48] || 0;
+      ctx2d.fillStyle = rgba(c, 0.08 + 0.45 * amp + 0.12 * level + 0.1 * wakeMix);
+      ctx2d.beginPath();
+      ctx2d.moveTo(Math.cos(ang0 - w) * inner, Math.sin(ang0 - w) * inner);
+      ctx2d.lineTo(Math.cos(ang0 + w) * inner, Math.sin(ang0 + w) * inner);
+      ctx2d.lineTo(Math.cos(ang0 + w * 1.55) * outer, Math.sin(ang0 + w * 1.55) * outer);
+      ctx2d.lineTo(Math.cos(ang0 - w * 1.55) * outer, Math.sin(ang0 - w * 1.55) * outer);
+      ctx2d.closePath();
+      ctx2d.fill();
+    }
+    ctx2d.restore();
+
+    /* inner counter-rotating arcs */
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    ctx2d.rotate(t * 0.0006);
+    ctx2d.lineWidth = Math.max(1, R * 0.022);
+    ctx2d.strokeStyle = rgba(c, 0.55 + 0.25 * level);
+    for (var arc = 0; arc < 3; arc++) {
+      var start = (arc / 3) * TAU + 0.25;
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, R * 0.34 * pulse, start, start + 0.95);
+      ctx2d.stroke();
+    }
+    ctx2d.restore();
+
+    /* core */
+    var coreR = R * 0.19 * pulse;
+    var core = ctx2d.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.4);
+    core.addColorStop(0, 'rgba(255,255,255,' + (0.55 + 0.4 * level + 0.25 * wakeMix) + ')');
+    core.addColorStop(0.32, rgba(c, 0.85));
+    core.addColorStop(0.72, rgba(c, 0.22));
+    core.addColorStop(1, rgba(c, 0));
+    ctx2d.fillStyle = core;
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, coreR * 2.4, 0, TAU);
+    ctx2d.fill();
+
+    ctx2d.save();
+    ctx2d.translate(cx, cy);
+    ctx2d.rotate(-t * 0.0009);
+    ctx2d.beginPath();
+    for (var v3 = 0; v3 < 3; v3++) {
+      var va = (v3 / 3) * TAU - Math.PI / 2;
+      var vx = Math.cos(va) * R * 0.17;
+      var vy = Math.sin(va) * R * 0.17;
+      if (v3 === 0) ctx2d.moveTo(vx, vy); else ctx2d.lineTo(vx, vy);
+    }
+    ctx2d.closePath();
+    ctx2d.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * level) + ')';
+    ctx2d.lineWidth = Math.max(1, R * 0.012);
+    ctx2d.stroke();
+    ctx2d.restore();
+  }
+
+  function frame(t) {
+    requestAnimationFrame(frame);
+    var now = performance.now();
+    var target = now < state.wakeUntil ? 1 : 0;
+    state.wakeMix += (target - state.wakeMix) * (target > state.wakeMix ? 0.09 : 0.03);
+    if (state.wakeMix < 0.002) state.wakeMix = 0;
+    draw(t, now);
+  }
+
+  /* ---------------- PWA manifest ---------------- */
+
+  function makeIcon(size) {
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var g = c.getContext('2d');
+    var cx = size / 2, cy = size / 2, R = size * 0.34;
+
+    g.fillStyle = '#000000';
+    g.fillRect(0, 0, size, size);
+
+    g.strokeStyle = '#00e6ff';
+    g.lineWidth = Math.max(2, size * 0.028);
+    var segs = 12;
+    for (var i = 0; i < segs; i++) {
+      var a0 = (i / segs) * TAU;
+      var a1 = ((i + 0.6) / segs) * TAU;
+      g.beginPath();
+      g.arc(cx, cy, R, a0, a1);
+      g.stroke();
+    }
+
+    g.lineWidth = Math.max(2, size * 0.02);
+    g.beginPath();
+    g.arc(cx, cy, R * 0.66, 0, TAU);
+    g.stroke();
+
+    var core = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.42);
+    core.addColorStop(0, 'rgba(255,255,255,1)');
+    core.addColorStop(0.45, 'rgba(0,230,255,0.95)');
+    core.addColorStop(1, 'rgba(0,230,255,0)');
+    g.fillStyle = core;
+    g.beginPath();
+    g.arc(cx, cy, R * 0.42, 0, TAU);
+    g.fill();
+
+    try {
+      return c.toDataURL('image/png');
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function setupManifest() {
+    /* manifest.json is a real file now; only the iOS touch icon is generated */
+    var apple = document.getElementById('appleIcon');
+    var small = makeIcon(192);
+    if (apple && small) apple.href = small;
+  }
+
+  /* ---------------- boot ---------------- */
+
+  resize();
+  setupManifest();
+  loadVoices();
+
+  if (window.speechSynthesis) {
+    try {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    } catch (e) { /* ignore */ }
+  }
+
+  sensVal.textContent = String(state.sens);
+  requestAnimationFrame(frame);
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js')['catch'](function () { /* offline shell is optional */ });
+  }
+})();
+</script>
+</body>
+</html>
