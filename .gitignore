@@ -1,0 +1,7 @@
+/freebuff-sites-build/
+node_modules/
+www/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

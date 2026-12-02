@@ -1,0 +1,12 @@
+{
+  "appId": "com.jarvis.assistant",
+  "appName": "J.A.R.V.I.S.",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  }
+}

@@ -2,7 +2,7 @@
    v3: network-first shell, instant takeover, and older caches are wiped so a
    stale index.html can never keep the app on an old build. */
 
-const CACHE = 'jarvis-v3';
+const CACHE = 'jarvis-v4';
 const SHELL = ['/', '/index.html', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
