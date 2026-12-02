@@ -356,7 +356,11 @@
     }
     if (state.stream) {
       try {
-        state.stream.getTracks().forEach(function (t) { t.stop(); });
+        state.stream.getTracks().forEach(function (t) {
+          t.onmute = null;
+          t.onended = null;
+          t.stop();
+        });
       } catch (e) { /* ignore */ }
       state.stream = null;
     }
@@ -366,9 +370,7 @@
     state.spectrum.fill(0);
   }
 
-  /* Attach lightweight AnalyserNode (fftSize 256) ONLY during standby.
-     If getUserMedia is blocked or conflicts on Android, silently catch so
-     "jarvis" speech recognition still works 100%. */
+  /* Attach lightweight AnalyserNode (fftSize 256) ONLY during standby. */
   function startSnapStream() {
     if (!state.running || state.stream || state.snapStarting) return Promise.resolve();
     if (state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return Promise.resolve();
@@ -401,6 +403,17 @@
       }
 
       state.stream = stream;
+
+      /* If speech recognition steals the mic, drop the snap stream instead of failing silently */
+      var tr = stream.getAudioTracks()[0];
+      if (tr) {
+        tr.onmute = function () {
+          showError('Snap mic muted by speech recognition.');
+          stopSnapStream();
+        };
+        tr.onended = function () { stopSnapStream(); };
+      }
+
       var source = state.ctx.createMediaStreamSource(stream);
       var analyser = state.ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -418,9 +431,9 @@
       state.floor = 6;
       state.cand = null;
       startAnalysisLoop();
-    })['catch'](function () {
-      /* Silently ignore getUserMedia conflicts/blocks so "jarvis" SR keeps working 100% */
+    })['catch'](function (err) {
       state.snapStarting = false;
+      showError('Snap mic unavailable: ' + (err && err.name ? err.name : 'error'));
     });
   }
 
@@ -434,7 +447,6 @@
 
   function triggerWake() {
     if (!state.running || state.waking || state.inConversation || state.speaking || jarvisBusy) return;
-    /* Immediately stop standby listening & release MediaStream tracks */
     pauseKeyword();
     stopSnapStream();
     wake('At your service, sir.');
@@ -476,8 +488,9 @@
     }
 
     resetPill();
-    startSnapStream();
     resumeKeyword();
+    /* speech recognition gets the mic first, snap stream attaches afterwards */
+    setTimeout(startSnapStream, 1500);
   }
 
   function wake(greeting) {
@@ -499,7 +512,6 @@
 
     playChime();
 
-    /* Speak greeting via /tts, then open COMMAND mode onended */
     speakReply(greeting || 'At your service, sir.').then(function () {
       state.waking = false;
       if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
@@ -847,8 +859,6 @@
       .trim();
   }
 
-  /* Speak reply via /tts, then automatically re-open COMMAND mode so
-     the user can keep talking naturally (12s silence returns to STANDBY). */
   function sayReply(text, keepConversation) {
     jarvisBusy = true;
     state.armed = false;
@@ -1116,7 +1126,6 @@
       text = text.trim();
       if (text) {
         latestTranscript = text;
-        /* User is actively speaking: keep the 12s silence window alive */
         resetSilenceTimer();
       }
       if (isFinal && text && !handled) {
@@ -1152,7 +1161,6 @@
         return;
       }
 
-      /* Still inside the 12s active conversation window: restart COMMAND listening */
       if (!handled && state.running && state.inConversation && !state.speaking && !jarvisBusy && state.silenceTimer) {
         clearTimeout(state.commandRestart);
         state.commandRestart = setTimeout(function () {
@@ -1267,7 +1275,6 @@
       } else if (code === 'network') {
         showError('Speech recognition needs a network connection.');
       } else if (code === 'audio-capture') {
-        /* If getUserMedia conflicted with SR on this Android device, drop the snap stream immediately */
         stopSnapStream();
       }
     };
@@ -1324,9 +1331,6 @@
     setPill('TAP TO INITIALISE');
   }
 
-  /* On Android Chrome, backgrounding or reopening a PWA/tab leaves dead
-     SpeechRecognition instances, stopped MediaStream tracks, and a suspended
-     AudioContext. Tear everything down cleanly so the next tap starts fresh. */
   document.addEventListener('visibilitychange', function () {
     if (document.hidden || document.visibilityState === 'hidden') {
       fullResetToTap();
@@ -1404,7 +1408,6 @@
     }
 
     unlock.then(function () {
-      /* Guard in case the user backgrounded the app while AudioContext was resuming */
       if (document.hidden || document.visibilityState === 'hidden') {
         fullResetToTap();
         return;
@@ -1426,10 +1429,11 @@
       clearError();
       resetPill();
 
-      /* Start "jarvis" SR immediately; attach lightweight snap stream in parallel (silently caught if blocked) */
+      /* Speech recognition gets the mic + permission prompt first.
+         Snap detection attaches 1.5s later so the two never fight over the mic. */
       ensureKeyword();
-      startSnapStream();
       requestWakeLock();
+      setTimeout(startSnapStream, 1500);
     })['catch'](function (err) {
       state.starting = false;
       state.tapped = false;
