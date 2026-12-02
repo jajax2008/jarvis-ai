@@ -127,7 +127,7 @@
 
   var W = 360, H = 640, DPR = 1;
 
-  var RESTART_MS = 200;
+  var RESTART_MS = 250;
   var COMMAND_SILENCE_MS = 12000;
   var SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -348,6 +348,7 @@
   function stopSnapStream() {
     stopAnalysisLoop();
     state.cand = null;
+    state.snapStarting = false;
 
     if (state.source) {
       try { state.source.disconnect(); } catch (e) { /* ignore */ }
@@ -433,7 +434,7 @@
 
   function triggerWake() {
     if (!state.running || state.waking || state.inConversation || state.speaking || jarvisBusy) return;
-    /* Step B: Immediately stop standby listening & release MediaStream tracks */
+    /* Immediately stop standby listening & release MediaStream tracks */
     pauseKeyword();
     stopSnapStream();
     wake('At your service, sir.');
@@ -498,7 +499,7 @@
 
     playChime();
 
-    /* Step B -> Step C: Speak greeting via /tts, then open COMMAND mode onended */
+    /* Speak greeting via /tts, then open COMMAND mode onended */
     speakReply(greeting || 'At your service, sir.').then(function () {
       state.waking = false;
       if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
@@ -838,14 +839,6 @@
   var torchStream = null;
   var timerId = 0;
 
-  var baseStop = stop;
-  stop = function () {
-    torchOff();
-    if (timerId) { clearTimeout(timerId); timerId = 0; }
-    jarvisBusy = false;
-    baseStop();
-  };
-
   function normalize(text) {
     return String(text || '')
       .toLowerCase()
@@ -854,7 +847,7 @@
       .trim();
   }
 
-  /* Step D: Speak reply via /tts, then automatically re-open COMMAND mode so
+  /* Speak reply via /tts, then automatically re-open COMMAND mode so
      the user can keep talking naturally (12s silence returns to STANDBY). */
   function sayReply(text, keepConversation) {
     jarvisBusy = true;
@@ -922,10 +915,6 @@
       sayReply('The camera would not cooperate, Sir.', true);
     });
   }
-
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') torchOff();
-  });
 
   /* ---- local: system status ---- */
 
@@ -1078,7 +1067,7 @@
     askJarvis(text);
   }
 
-  /* ---------------- Step C: active COMMAND speech recognition ---------------- */
+  /* ---------------- active COMMAND speech recognition ---------------- */
 
   function startCommandRecognition() {
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1207,28 +1196,7 @@
     try { lock.release(); } catch (e) { /* ignore */ }
   }
 
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') {
-      if (state.running) {
-        if (!state.wakeLock) requestWakeLock();
-        try {
-          if (state.ctx && state.ctx.state === 'suspended' && state.ctx.resume) state.ctx.resume();
-        } catch (e) { /* ignore */ }
-
-        if (!state.inConversation && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
-          startSnapStream();
-          resumeKeyword();
-        }
-      }
-    } else {
-      clearSilenceTimer();
-      pauseKeyword();
-      abortCommandRecognition();
-      stopSnapStream();
-    }
-  });
-
-  /* ---------------- STANDBY "Jarvis" keyword channel (200ms loop) ---------------- */
+  /* ---------------- STANDBY "Jarvis" keyword channel (250ms loop) ---------------- */
 
   function keywordSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -1263,7 +1231,7 @@
     }
     if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking) return;
     if (jarvisBusy || state.keywordRec) return;
-    if (document.visibilityState === 'hidden') return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
 
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     var r;
@@ -1318,7 +1286,7 @@
     }
   }
 
-  /* ---------------- Step A: start / stop ---------------- */
+  /* ---------------- full teardown on background / reopen ---------------- */
 
   function cleanupAudio() {
     clearSilenceTimer();
@@ -1331,25 +1299,51 @@
     }
   }
 
-  function stop() {
-    if (!state.running) return;
+  function fullResetToTap() {
+    torchOff();
+    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    jarvisBusy = false;
 
     state.running = false;
     state.armed = false;
     state.waking = false;
     state.inConversation = false;
     state.listening = false;
+    state.starting = false;
+    state.tapped = false;
     state.cand = null;
     state.wakeUntil = 0;
+    state.wakeStart = 0;
     state.speaking = false;
-    pauseKeyword();
 
+    pauseKeyword();
     cancelVoice();
     releaseWakeLock();
     cleanupAudio();
 
     setPill('TAP TO INITIALISE');
   }
+
+  /* On Android Chrome, backgrounding or reopening a PWA/tab leaves dead
+     SpeechRecognition instances, stopped MediaStream tracks, and a suspended
+     AudioContext. Tear everything down cleanly so the next tap starts fresh. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || document.visibilityState === 'hidden') {
+      fullResetToTap();
+    }
+  });
+
+  window.addEventListener('pagehide', function () {
+    fullResetToTap();
+  });
+
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted || state.running || state.starting || state.ctx || state.stream || state.keywordRec || state.recognizer) {
+      fullResetToTap();
+    }
+  });
+
+  /* ---------------- first tap boot ---------------- */
 
   function unlockMediaElements() {
     try {
@@ -1390,6 +1384,10 @@
 
     if (AC) {
       try {
+        if (state.ctx) {
+          try { state.ctx.close(); } catch (e) { /* ignore */ }
+          state.ctx = null;
+        }
         var audioCtx;
         try {
           audioCtx = new AC({ latencyHint: 'interactive' });
@@ -1406,6 +1404,12 @@
     }
 
     unlock.then(function () {
+      /* Guard in case the user backgrounded the app while AudioContext was resuming */
+      if (document.hidden || document.visibilityState === 'hidden') {
+        fullResetToTap();
+        return;
+      }
+
       state.running = true;
       state.armed = true;
       state.inConversation = false;
@@ -1438,7 +1442,7 @@
   }
 
   function firstGesture() {
-    if (state.tapped || state.running) return;
+    if (state.tapped || state.running || state.starting) return;
     state.tapped = true;
     startStandby();
   }
