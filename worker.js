@@ -21,9 +21,10 @@ const FISH_URL = 'https://api.fish.audio/v1/tts';
 const DEFAULT_MODEL = 'openai/gpt-oss-120b';
 const MODEL_FALLBACKS = ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
 
-/* Fish Audio takes the model as a request header. s2-pro first, s1 as the
-   fallback the app asks for. */
-const FISH_MODELS = ['s2-pro', 's1'];
+/* Fish Audio takes the model as a request header. s2-pro first, then s1, then
+   the free developer tier model — paid models answer 402 on accounts without
+   credit, and the browser falls back to speechSynthesis only if all fail. */
+const FISH_MODELS = ['s2-pro', 's1', 's2.1-pro-free'];
 
 const SYSTEM_PROMPT =
   "You are J.A.R.V.I.S., Tony Stark's artificial intelligence: a dry, unflappable British butler. " +
