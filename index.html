@@ -54,8 +54,9 @@
     padding:9px 15px;border-radius:999px;
     border:1px solid rgba(0,230,255,.34);
     background:rgba(0,18,24,.6);
-    font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;
-    color:#8fe9ff;white-space:nowrap;
+    font-size:10px;letter-spacing:.16em;text-transform:uppercase;
+    color:#8fe9ff;white-space:normal;text-align:center;line-height:1.45;
+    max-width:min(92vw,520px);text-indent:.16em;
     transition:border-color .25s,color .25s,background .25s;
   }
   .pill .dot{
@@ -160,6 +161,59 @@
   }
   #hint.error{color:#ffb4a8}
 
+  /* ---------- on-screen diagnostics ---------- */
+  #errBox{
+    position:fixed;left:10px;right:10px;
+    top:calc(96px + env(safe-area-inset-top));
+    z-index:6;display:none;
+    max-height:42vh;overflow-y:auto;
+    background:rgba(40,0,0,.94);
+    border:1px solid rgba(255,86,64,.72);
+    border-radius:10px;
+    padding:9px 11px 10px;
+    color:#ff9382;
+    font-size:11px;line-height:1.5;
+    word-break:break-word;
+    -webkit-user-select:text;user-select:text;
+  }
+  #errBox.show{display:block}
+  #errBox .head{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    font-size:9px;letter-spacing:.2em;text-transform:uppercase;
+    color:#ff6a54;margin-bottom:6px;
+  }
+  #errBox .close{
+    appearance:none;background:transparent;border:0;
+    color:#ffb3a5;font:inherit;font-size:9.5px;letter-spacing:.14em;
+    text-transform:uppercase;padding:4px 6px;min-height:28px;cursor:pointer;
+  }
+  #errText{white-space:pre-wrap}
+
+  /* ---------- text fallback ---------- */
+  #textForm{display:flex;gap:8px;width:100%;max-width:520px}
+  #textInput{
+    flex:1 1 auto;min-width:0;
+    appearance:none;border-radius:10px;
+    border:1px solid rgba(0,230,255,.3);
+    background:rgba(0,18,24,.7);
+    color:#eafcff;font:inherit;font-size:12.5px;
+    padding:11px 12px;min-height:44px;
+    -webkit-user-select:text;user-select:text;
+  }
+  #textInput::placeholder{color:#5f9aa8}
+  #textInput:focus{
+    outline:none;border-color:rgba(0,230,255,.7);
+    box-shadow:0 0 0 3px rgba(0,230,255,.1);
+  }
+  #sendBtn{
+    appearance:none;border:1px solid rgba(0,230,255,.45);
+    border-radius:10px;background:rgba(0,230,255,.16);
+    color:#d9fbff;font:inherit;font-size:10.5px;letter-spacing:.14em;
+    text-transform:uppercase;padding:0 15px;min-height:44px;
+    cursor:pointer;white-space:nowrap;
+  }
+  #sendBtn:active{background:rgba(0,230,255,.28)}
+
   @media (min-height:760px){
     .controls{gap:16px}
   }
@@ -176,11 +230,21 @@
   </div>
 </div>
 
+<div id="errBox" role="alert" aria-live="assertive">
+  <div class="head"><span>Diagnostics</span><button id="errClose" class="close" type="button">Dismiss</button></div>
+  <div id="errText"></div>
+</div>
+
 <div class="controls">
   <div id="transcript" aria-live="polite">
     <span class="label">Voice channel</span>
     <span id="transcriptText" class="text"></span>
   </div>
+
+  <form id="textForm" autocomplete="off">
+    <input id="textInput" type="text" enterkeyhint="send" placeholder="Type a command…" aria-label="Type a command">
+    <button id="sendBtn" type="submit">Send</button>
+  </form>
 
   <div class="settings">
     <div class="seg" role="group" aria-label="Snap mode">
@@ -215,6 +279,11 @@
   var hintEl = $('hint');
   var transcriptEl = $('transcript');
   var transcriptText = $('transcriptText');
+  var errBox = $('errBox');
+  var errText = $('errText');
+  var errClose = $('errClose');
+  var textForm = $('textForm');
+  var textInput = $('textInput');
 
   var W = 360, H = 640, DPR = 1;
 
@@ -292,13 +361,40 @@
 
   function resetPill() {
     if (!state.running) { setPill('TAP TO INITIALISE'); return; }
-    if (state.listening || state.waking) { setPill('LISTENING', 'wake'); return; }
-    setPill('STANDBY — SNAP TO WAKE', 'live');
+    if (state.waking || state.listening) { setPill('LISTENING TO COMMAND…', 'wake'); return; }
+    setPill('LISTENING FOR "JARVIS"', 'live');
   }
+
+  /* Diagnostics: every failure is printed on the phone screen, not just the
+     console, so the exact reason is visible without a remote debugger. */
+  var errLines = [];
+  var lastErrMsg = '';
+
+  function showError(message) {
+    var text = String(message == null ? '' : message) || 'Unknown error';
+    if (text !== lastErrMsg) {
+      lastErrMsg = text;
+      errLines.push(new Date().toLocaleTimeString() + '  ' + text);
+      if (errLines.length > 8) errLines = errLines.slice(-8);
+      errText.textContent = errLines.join('\n');
+    }
+    errBox.classList.add('show');
+    try { console.error('[JARVIS]', text); } catch (e) { /* ignore */ }
+  }
+
+  function clearError() {
+    errLines = [];
+    lastErrMsg = '';
+    errText.textContent = '';
+    errBox.classList.remove('show');
+  }
+
+  if (errClose) errClose.addEventListener('click', clearError);
 
   function setHint(text, isError) {
     hintEl.textContent = text || '';
     hintEl.classList.toggle('error', !!isError);
+    if (isError) showError(text);
   }
 
   function showTranscript(text) {
@@ -467,7 +563,7 @@
     state.wakeUntil = performance.now() + 7000;
     state.wakeStart = performance.now();
 
-    setPill('LISTENING', 'wake');
+    setPill('SPEAKING…', 'gold');
     setHint('');
     clearTranscript();
 
@@ -477,7 +573,7 @@
 
     playChime();
 
-    speakReply(greeting || 'Online and ready.').then(function () {
+    speakReply(greeting || 'At your service, sir.').then(function () {
       if (!state.waking) return;
       startRecognition();
     });
@@ -759,12 +855,12 @@
   function sayReply(text) {
     jarvisBusy = true;
     state.armed = false;
+    setPill('SPEAKING…', 'gold');
     return speakReply(text).then(function () {
       jarvisBusy = false;
       if (state.running && !state.waking) {
         state.armed = true;
         resetPill();
-        setPill('STANDBY — SNAP TO WAKE', 'live');
         ensureKeyword();
       }
     }, function () {
@@ -905,8 +1001,10 @@
   }
 
   function uplinkError(message, detail) {
-    console.warn('[JARVIS] uplink error:', message, detail || '');
-    setHint(message, true);
+    var full = String(message || 'Unknown uplink failure') + (detail ? ' — ' + detail : '');
+    showError(full);
+    hintEl.textContent = message || '';
+    hintEl.classList.add('error');
     jarvisBusy = false;
     showTranscript('UPLINK ERROR');
     markTranscriptFinal();
@@ -921,7 +1019,8 @@
 
     jarvisBusy = true;
     state.armed = false;
-    setHint('Contacting the core…');
+    setHint('Thinking…');
+    setPill('THINKING…', 'gold');
 
     var controller = window.AbortController ? new AbortController() : null;
     var timer = 0;
@@ -931,19 +1030,26 @@
       }, 25000);
     }
 
-    fetch(WORKER_URL.trim(), {
+    /* the Worker answers POST / (and /chat) with { reply, model } */
+    fetch(WORKER_URL.replace(/\/+$/, '') + '/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, history: jarvisHistory }),
       signal: controller ? controller.signal : undefined
     }).then(function (res) {
-      /* read the body even on failure so the reason reaches the UI */
-      return res.json()['catch'](function () { return null; }).then(function (data) {
+      /* read the raw body even on failure so the real reason reaches the UI */
+      return res.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+
         if (!res.ok) {
-          var why = data && (data.detail || data.error || data.reply) ? String(data.detail || data.error || data.reply) : '';
-          var err = new Error('HTTP ' + res.status + (why ? ' — ' + why.slice(0, 160) : ''));
-          err.status = res.status;
-          throw err;
+          var why = data && (data.detail || data.error || data.reply)
+            ? String(data.detail || data.error || data.reply)
+            : String(raw || '').replace(/<[^>]*>/g, ' ').slice(0, 200);
+          throw new Error('HTTP ' + res.status + (why ? ' — ' + why.slice(0, 240) : ''));
+        }
+        if (!data) {
+          throw new Error('The uplink sent no JSON (HTTP ' + res.status + '): ' + String(raw || '').slice(0, 160));
         }
         return data;
       });
@@ -961,8 +1067,11 @@
     })['catch'](function (err) {
       if (timer) clearTimeout(timer);
       var name = err && err.name ? err.name : '';
-      var msg = name === 'AbortError' ? 'The core timed out after 25 seconds.' : (err && err.message ? err.message : 'unknown failure');
-      return uplinkError(msg, 'Check the Worker URL, CORS and its GROQ_API_KEY.');
+      var msg;
+      if (name === 'AbortError') msg = 'The core timed out after 25 seconds.';
+      else if (err && err.message) msg = err.message;
+      else msg = 'unknown failure (likely CORS or the Worker is not deployed)';
+      return uplinkError(msg, 'Endpoint ' + WORKER_URL + ' — check the Worker is deployed, CORS, and GROQ_API_KEY.');
     });
   }
 
@@ -1011,7 +1120,7 @@
     r.maxAlternatives = 1;
 
     r.onstart = function () {
-      setPill('LISTENING', 'wake');
+      setPill('LISTENING TO COMMAND…', 'wake');
     };
 
     r.onresult = function (event) {
@@ -1140,8 +1249,8 @@
       }
       if (/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) {
         state.keywordAt = performance.now();
-        setHint('"Jarvis" heard — snap within 3 seconds.');
-        setPill('KEYWORD — SNAP TO WAKE', 'gold');
+        setHint('Jarvis heard - waiting for snap…');
+        setPill('JARVIS HEARD — SNAP NOW', 'gold');
 
         clearTimeout(state.pendingTimer);
         state.pendingTimer = setTimeout(function () {
@@ -1310,9 +1419,9 @@
       state.starting = false;
       ensureKeyword();
 
-      setHint('Online. Say "Jarvis" then snap, or just snap.');
+      setHint('Say "Jarvis" then snap, or just snap.');
+      clearError();
       resetPill();
-      setPill('STANDBY — SNAP TO WAKE', 'live');
     })['catch'](function (err) {
       state.starting = false;
       var name = err && err.name ? err.name : '';
@@ -1331,8 +1440,24 @@
     });
   }
 
+  /* ---------------- text fallback ---------------- */
+
+  textForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var typed = String(textInput.value || '').trim();
+    if (!typed) return;
+    textInput.value = '';
+    clearError();
+    showTranscript(typed);
+    markTranscriptFinal();
+    handleCommand(typed);
+  });
+
   /* first tap / key / touch anywhere starts standby, once */
-  function firstGesture() {
+  function firstGesture(event) {
+    /* typing in the text fallback is not a request to open the microphone */
+    var target = event && event.target;
+    if (target && target.closest && target.closest('#textForm')) return;
     if (state.tapped) return;
     state.tapped = true;
     startStandby();
@@ -1357,7 +1482,6 @@
           ? 'Listening for a double finger snap (within 0.8s)…'
           : 'Listening for a finger snap…');
         resetPill();
-        setPill('STANDBY — SNAP TO WAKE', 'live');
       }
     });
   });
@@ -1549,6 +1673,12 @@
   function frame(t) {
     requestAnimationFrame(frame);
     var now = performance.now();
+
+    /* never let a wake sequence hang on a stalled voice or recogniser */
+    if (state.waking && state.wakeStart && now - state.wakeStart > 30000) {
+      showError('Wake sequence stalled for 30 seconds — returning to standby.');
+      endWake();
+    }
     var target = now < state.wakeUntil ? 1 : 0;
     state.wakeMix += (target - state.wakeMix) * (target > state.wakeMix ? 0.09 : 0.03);
     if (state.wakeMix < 0.002) state.wakeMix = 0;
@@ -1626,7 +1756,20 @@
   requestAnimationFrame(frame);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js')['catch'](function () { /* offline shell is optional */ });
+    var hadController = !!navigator.serviceWorker.controller;
+    var reloading = false;
+
+    /* a new worker taking over means the phone is running the old shell */
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController || reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
+
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then(function (reg) {
+        try { reg.update(); } catch (e) { /* ignore */ }
+      })['catch'](function () { /* offline shell is optional */ });
   }
 })();
 </script>

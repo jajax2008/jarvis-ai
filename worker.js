@@ -1,8 +1,9 @@
 /**
  * J.A.R.V.I.S. uplink — Cloudflare Worker
  *
- * POST /     { "message": "...", "history": [{ "role": "user"|"assistant", "content": "..." }] }
- *   ->   { "reply": "..." }
+ * POST / or POST /chat
+ *   { "message": "...", "history": [{ "role": "user"|"assistant", "content": "..." }] }
+ *   ->   { "reply": "...", "model": "..." }
  *
  * POST /tts  { "text": "..." }
  *   ->   audio/mpeg stream (Fish Audio)
@@ -266,10 +267,7 @@ export default {
       return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
     }
 
-    if (isTts) {
-      return json({ error: 'Use POST for speech.' }, 405);
-    }
-
+    /* POST / and POST /chat both reach the chat handler; the page uses "/". */
     return handleChat(request, env);
   }
 };

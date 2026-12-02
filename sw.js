@@ -1,6 +1,8 @@
-/* J.A.R.V.I.S. service worker — app shell only, never the Groq uplink. */
+/* J.A.R.V.I.S. service worker — app shell only, never the Groq uplink.
+   v3: network-first shell, instant takeover, and older caches are wiped so a
+   stale index.html can never keep the app on an old build. */
 
-const CACHE = 'jarvis-v2';
+const CACHE = 'jarvis-v3';
 const SHELL = ['/', '/index.html', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -22,19 +24,28 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/* a waiting worker can be told to take over right away */
+self.addEventListener('message', (event) => {
+  if (event.data === 'SKIP_WAITING') self.skipWaiting();
+});
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return; /* let the Worker call through untouched */
+  if (url.pathname === '/sw.js') return; /* the worker must never be served from its own cache */
 
   if (request.mode === 'navigate') {
+    /* always ask the network first so a redeploy reaches the phone immediately */
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
+          }
           return response;
         })
         .catch(() => caches.match('/index.html').then((hit) => hit || Response.error()))
