@@ -17,10 +17,9 @@
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const FISH_URL = 'https://api.fish.audio/v1/tts';
 
-/* llama-3.3-70b-versatile was retired by Groq; these are tried in order until
-   one of them answers, so a model retirement cannot take the uplink offline. */
-const DEFAULT_MODEL = 'openai/gpt-oss-120b';
-const MODEL_FALLBACKS = ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
+/* Prioritize Groq's fastest instant model for zero-pause voice replies */
+const DEFAULT_MODEL = 'llama-3.1-8b-instant';
+const MODEL_FALLBACKS = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'];
 
 /* Fish Audio takes the model as a request header. s2-pro first, then s1, then
    the free developer tier model — paid models answer 402 on accounts without
@@ -29,7 +28,7 @@ const FISH_MODELS = ['s2-pro', 's1', 's2.1-pro-free'];
 
 const SYSTEM_PROMPT =
   "You are J.A.R.V.I.S., Tony Stark's artificial intelligence: a dry, unflappable British butler. " +
-  "Always address the user as 'Sir'. Answer in at most 2-3 short sentences. " +
+  "Always address the user as 'Sir'. Reply in 1 to 2 very short, natural spoken sentences. " +
   "Never use markdown, bullet points, asterisks, code formatting or emojis — your words are read aloud. " +
   "Be witty in an understated, clipped way. If you do not know something, say so plainly rather than inventing it. " +
   "Never mention that you are a language model or break character.";
@@ -53,15 +52,15 @@ function clean(text) {
     .replace(/[*_`#>]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 600);
+    .slice(0, 400);
 }
 
 function sanitiseHistory(history) {
   if (!Array.isArray(history)) return [];
   return history
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-    .slice(-8)
-    .map((m) => ({ role: m.role, content: clean(m.content).slice(0, 500) }));
+    .slice(-6)
+    .map((m) => ({ role: m.role, content: clean(m.content).slice(0, 300) }));
 }
 
 /* ---------------- Groq chat ---------------- */
@@ -94,7 +93,7 @@ async function handleChat(request, env) {
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
     ...sanitiseHistory(payload.history),
-    { role: 'user', content: message.slice(0, 1000) }
+    { role: 'user', content: message.slice(0, 600) }
   ];
 
   const models = modelQueue(env);
@@ -112,8 +111,8 @@ async function handleChat(request, env) {
         body: JSON.stringify({
           model,
           messages,
-          temperature: 0.7,
-          max_tokens: 220,
+          temperature: 0.65,
+          max_tokens: 110,
           top_p: 0.9
         })
       });
@@ -124,8 +123,6 @@ async function handleChat(request, env) {
     if (!upstream.ok) {
       const detail = await upstream.text().catch(() => '');
       last = { status: upstream.status, detail: detail.slice(0, 400), model };
-      /* a retired/renamed model is worth retrying with the next one; a bad key
-         or a rate limit is not */
       const retryable = upstream.status === 400 || upstream.status === 404;
       if (retryable && models.indexOf(model) < models.length - 1) continue;
       return json(
@@ -171,7 +168,7 @@ async function handleTts(request, env) {
     return json({ error: 'Request body must be JSON.' }, 400);
   }
 
-  const text = clean(payload && payload.text).slice(0, 600);
+  const text = clean(payload && payload.text).slice(0, 400);
   if (!text) return json({ error: 'No text to speak.' }, 400);
 
   if (!env || !env.FISH_API_KEY) {
@@ -181,8 +178,8 @@ async function handleTts(request, env) {
   const body = {
     text,
     format: 'mp3',
-    mp3_bitrate: 128,
-    chunk_length: 200
+    mp3_bitrate: 64,
+    chunk_length: 120
   };
   if (env.FISH_MODEL_ID) body.reference_id = env.FISH_MODEL_ID;
 
@@ -228,8 +225,6 @@ async function handleTts(request, env) {
     lastStatus = upstream.status;
     lastDetail = (await upstream.text().catch(() => '')).slice(0, 300);
 
-    /* 402 = no credit for this model, 400/404 = model unavailable:
-       both are worth trying with the fallback model */
     if (upstream.status === 401) break;
   }
 
@@ -267,7 +262,6 @@ export default {
       return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
     }
 
-    /* POST / and POST /chat both reach the chat handler; the page uses "/". */
     return handleChat(request, env);
   }
 };
