@@ -103,7 +103,7 @@
 <div class="hud">
   <div class="brand">J.A.R.V.I.S.</div>
   <div id="pill" class="pill" role="status" aria-live="polite">
-    <span class="dot"></span><span id="pillText">TAP TO INITIALISE</span>
+    <span class="dot"></span><span id="pillText">INITIALISING…</span>
   </div>
 </div>
 
@@ -127,8 +127,10 @@
 
   var W = 360, H = 640, DPR = 1;
 
-  var RESTART_MS = 250;
-  var COMMAND_SILENCE_MS = 12000;
+  var RESTART_MS = 120;
+  var COMMAND_SILENCE_MS = 20000;
+  var DOUBLE_SNAP_MIN_MS = 110;
+  var DOUBLE_SNAP_MAX_MS = 700;
   var SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
   var state = {
@@ -137,7 +139,7 @@
     waking: false,
     inConversation: false,
     listening: false,
-    sens: 50,
+    sens: 55,
 
     ctx: null,
     source: null,
@@ -152,7 +154,12 @@
     level: 0,
     floor: 6,
     cand: null,
+    lastSnapTime: 0,
     lastFire: 0,
+
+    /* Cooperative dual-wake: if Android mutes one mic channel, alternate cleanly */
+    micConflictMode: false,
+    altTimer: 0,
 
     wakeUntil: 0,
     wakeStart: 0,
@@ -167,8 +174,8 @@
 
     wakeLock: null,
     voices: [],
-    tapped: false,
     starting: false,
+    lastTapHide: 0,
 
     keywordRec: null,
     keywordPaused: false,
@@ -193,6 +200,32 @@
     ];
   }
 
+  /* ---------------- Native Android Bridge helpers ---------------- */
+
+  function nativeWakeScreen() {
+    try {
+      if (window.JarvisNative && window.JarvisNative.wakeScreen) {
+        window.JarvisNative.wakeScreen();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function nativeHideToBackground() {
+    try {
+      if (window.JarvisNative && window.JarvisNative.hideToBackground) {
+        window.JarvisNative.hideToBackground();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function nativeStartBackgroundService() {
+    try {
+      if (window.JarvisNative && window.JarvisNative.startBackgroundService) {
+        window.JarvisNative.startBackgroundService();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   /* ---------------- UI helpers ---------------- */
 
   function setPill(text, tone) {
@@ -202,14 +235,14 @@
   }
 
   function resetPill() {
-    if (!state.running) { setPill('TAP TO INITIALISE'); return; }
+    if (!state.running) { setPill('INITIALISING…'); return; }
     if (state.speaking) { setPill('SPEAKING…', 'gold'); return; }
     if (jarvisBusy) { setPill('THINKING…', 'gold'); return; }
     if (state.inConversation || state.waking || state.listening) {
       setPill('LISTENING TO COMMAND…', 'wake');
       return;
     }
-    setPill('LISTENING FOR "JARVIS"', 'live');
+    setPill('STANDBY · SAY "JARVIS" OR DOUBLE-SNAP', 'live');
   }
 
   var errTimer = 0;
@@ -220,7 +253,7 @@
     errLine.textContent = text;
     errLine.classList.add('show');
     clearTimeout(errTimer);
-    errTimer = setTimeout(clearError, 12000);
+    errTimer = setTimeout(clearError, 8000);
     try { console.error('[JARVIS]', text); } catch (e) { /* ignore */ }
   }
 
@@ -246,7 +279,7 @@
     setTimeout(resize, 250);
   }, { passive: true });
 
-  /* ---------------- lightweight standby snap stream ---------------- */
+  /* ---------------- double-snap standby stream ---------------- */
 
   function buildBars() {
     var minF = 90, maxF = 11000;
@@ -279,7 +312,7 @@
       v = f[i];
       hz = i * state.binHz;
       allSum += v;
-      if (hz >= 1500 && hz <= 3500) {
+      if (hz >= 1500 && hz <= 3800) {
         hiSum += v; hiN++;
       } else if (hz < 1000) {
         loSum += v; loN++;
@@ -303,28 +336,28 @@
 
     var now = performance.now();
 
-    /* Sharp transient finger-snap detection in 1500Hz–3500Hz, rejecting low-freq voice/thuds */
+    /* Sharp transient double-snap detection in 1500Hz–3800Hz */
     if (state.running && state.armed && !state.inConversation && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
       var ratio = hi / Math.max(state.floor, 1);
-      var thresh = 3.5 * (1.5 - state.sens / 100);
+      var thresh = 3.2 * (1.5 - state.sens / 100);
 
       var gate1 = ratio >= thresh;
-      var gate2 = concRatio > 1.35;
-      var gate3 = hiToLoRatio > 1.35;
-      var gate4 = hi > 22;
+      var gate2 = concRatio > 1.3;
+      var gate3 = hiToLoRatio > 1.3;
+      var gate4 = hi > 20;
 
       if (state.cand) {
         if (hi > state.cand.peak) state.cand.peak = hi;
         var dt = now - state.cand.t0;
-        if (hi <= state.cand.peak * 0.5 && dt >= 8) {
+        if (hi <= state.cand.peak * 0.55 && dt >= 8) {
           var peak = state.cand.peak;
           state.cand = null;
-          fireSnap(now, peak);
-        } else if (dt > 55) {
+          handleSingleSnap(now, peak);
+        } else if (dt > 60) {
           state.floor = Math.max(state.floor, hi * 0.75);
           state.cand = null;
         }
-      } else if (gate1 && gate2 && gate3 && gate4 && (now - state.lastFire) > 350) {
+      } else if (gate1 && gate2 && gate3 && gate4 && (now - state.lastFire) > 90) {
         state.cand = { t0: now, peak: hi };
       }
     }
@@ -333,6 +366,19 @@
       state.floor += (hi - state.floor) * 0.05;
     }
     state.floor = clamp(state.floor, 1.5, 90);
+  }
+
+  function handleSingleSnap(now, peak) {
+    state.lastFire = now;
+    state.floor = Math.max(state.floor, peak * 0.65);
+
+    var gap = now - state.lastSnapTime;
+    if (state.lastSnapTime && gap >= DOUBLE_SNAP_MIN_MS && gap <= DOUBLE_SNAP_MAX_MS) {
+      state.lastSnapTime = 0;
+      triggerWake();
+    } else {
+      state.lastSnapTime = now;
+    }
   }
 
   function startAnalysisLoop() {
@@ -344,7 +390,6 @@
     if (state.timer) { clearInterval(state.timer); state.timer = 0; }
   }
 
-  /* Immediately stop and release all MediaStream tracks so Android mic hardware never locks */
   function stopSnapStream() {
     stopAnalysisLoop();
     state.cand = null;
@@ -370,7 +415,6 @@
     state.spectrum.fill(0);
   }
 
-  /* Attach lightweight AnalyserNode (fftSize 256) ONLY during standby. */
   function startSnapStream() {
     if (!state.running || state.stream || state.snapStarting) return Promise.resolve();
     if (state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return Promise.resolve();
@@ -404,12 +448,12 @@
 
       state.stream = stream;
 
-      /* If speech recognition steals the mic, drop the snap stream instead of failing silently */
       var tr = stream.getAudioTracks()[0];
       if (tr) {
         tr.onmute = function () {
-          showError('Snap mic muted by speech recognition.');
+          /* Hardware mic exclusivity detected: switch to cooperative alternating mode silently */
           stopSnapStream();
+          enterCooperativeDualWake();
         };
         tr.onended = function () { stopSnapStream(); };
       }
@@ -431,24 +475,57 @@
       state.floor = 6;
       state.cand = null;
       startAnalysisLoop();
-    })['catch'](function (err) {
+    })['catch'](function () {
       state.snapStarting = false;
-      showError('Snap mic unavailable: ' + (err && err.name ? err.name : 'error'));
+      enterCooperativeDualWake();
     });
+  }
+
+  /* If Android blocks simultaneous SpeechRecognition + getUserMedia, alternate cleanly */
+  function enterCooperativeDualWake() {
+    if (state.micConflictMode) return;
+    state.micConflictMode = true;
+    scheduleCooperativeCycle('keyword');
+  }
+
+  function stopCooperativeCycle() {
+    if (state.altTimer) {
+      clearTimeout(state.altTimer);
+      state.altTimer = 0;
+    }
+  }
+
+  function scheduleCooperativeCycle(phase) {
+    stopCooperativeCycle();
+    if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
+
+    if (phase === 'keyword') {
+      stopSnapStream();
+      state.keywordPaused = false;
+      ensureKeyword();
+      state.altTimer = setTimeout(function () {
+        scheduleCooperativeCycle('snap');
+      }, 2800);
+    } else {
+      pauseKeyword();
+      setTimeout(function () {
+        if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
+        startSnapStream();
+      }, 120);
+      state.altTimer = setTimeout(function () {
+        scheduleCooperativeCycle('keyword');
+      }, 2200);
+    }
   }
 
   /* ---------------- wake & conversation flow ---------------- */
 
-  function fireSnap(now, peak) {
-    state.lastFire = now;
-    state.floor = Math.max(state.floor, peak * 0.7);
-    triggerWake();
-  }
-
   function triggerWake() {
     if (!state.running || state.waking || state.inConversation || state.speaking || jarvisBusy) return;
+    stopCooperativeCycle();
     pauseKeyword();
     stopSnapStream();
+    nativeWakeScreen();
     wake('At your service, sir.');
   }
 
@@ -480,6 +557,7 @@
     state.listening = false;
     jarvisBusy = false;
     state.armed = state.running;
+    state.lastSnapTime = 0;
     state.wakeUntil = performance.now() + 900;
 
     if (!state.running) {
@@ -488,13 +566,17 @@
     }
 
     resetPill();
-    resumeKeyword();
-    /* speech recognition gets the mic first, snap stream attaches afterwards */
-    setTimeout(startSnapStream, 1500);
+    if (state.micConflictMode) {
+      scheduleCooperativeCycle('keyword');
+    } else {
+      resumeKeyword();
+      setTimeout(startSnapStream, 600);
+    }
   }
 
   function wake(greeting) {
     if (!state.running || state.waking || jarvisBusy) return;
+    stopCooperativeCycle();
     pauseKeyword();
     stopSnapStream();
 
@@ -521,6 +603,7 @@
 
   function enterCommandMode() {
     if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
+    stopCooperativeCycle();
     pauseKeyword();
     stopSnapStream();
     resetSilenceTimer();
@@ -568,7 +651,6 @@
     return new Promise(function (resolve) {
       var synth = window.speechSynthesis;
       if (!synth) {
-        showError('Speech synthesis is unavailable in this browser.');
         resolve();
         return;
       }
@@ -590,25 +672,19 @@
         var voice = pickVoice();
         if (voice) utter.voice = voice;
         utter.lang = voice && voice.lang ? voice.lang : 'en-GB';
-        utter.rate = 0.98;
-        utter.pitch = 0.82;
+        utter.rate = 1.04;
+        utter.pitch = 0.84;
         utter.volume = 1;
         utter.onstart = function () { setSpeaking(true); };
         utter.onend = finish;
-        utter.onerror = function (ev) {
-          if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') {
-            showError('Device voice error: ' + ev.error);
-          }
-          finish();
-        };
+        utter.onerror = function () { finish(); };
 
         synth.cancel();
         synth.speak(utter);
 
-        var maxWait = clamp(String(text || '').length * 95, 4500, 25000);
+        var maxWait = clamp(String(text || '').length * 85, 3500, 18000);
         safetyTimer = setTimeout(finish, maxWait);
       } catch (e) {
-        showError('Device voice failed: ' + (e && e.message ? e.message : 'unknown error'));
         finish();
       }
     });
@@ -620,9 +696,9 @@
     } catch (e) { /* ignore */ }
   }
 
-  /* ---- Fish Audio via Worker /tts with en-GB fallback ---- */
+  /* ---- Fish Audio via Worker /tts with fast en-GB fallback ---- */
 
-  var TTS_TIMEOUT = 15000;
+  var TTS_TIMEOUT = 4500;
 
   function cancelVoice() {
     var audio = state.voiceAudio;
@@ -653,13 +729,15 @@
     if (on) {
       state.speaking = true;
       clearSilenceTimer();
+      stopCooperativeCycle();
       pauseKeyword();
       abortCommandRecognition();
       stopSnapStream();
     } else if (state.speaking) {
       state.speaking = false;
       if (state.running && !state.inConversation && !state.waking && !state.listening && !jarvisBusy) {
-        resumeKeyword();
+        if (state.micConflictMode) scheduleCooperativeCycle('keyword');
+        else resumeKeyword();
       }
     }
   }
@@ -714,7 +792,7 @@
       if (started && started['catch']) {
         started['catch'](function (e) { settle(e || new Error('playback blocked')); });
       }
-      hardStop = setTimeout(function () { settle(); }, 30000);
+      hardStop = setTimeout(function () { settle(); }, 20000);
     });
   }
 
@@ -742,6 +820,17 @@
 
   var ttsCache = {};
 
+  function prewarmGreeting() {
+    var greeting = 'At your service, sir.';
+    if (!WORKER_URL || ttsCache[greeting]) return;
+    workerPost('/tts', { text: greeting }, 8000).then(function (res) {
+      if (!res.ok) return null;
+      return res.blob();
+    }).then(function (blob) {
+      if (blob && blob.size >= 400) ttsCache[greeting] = blob;
+    })['catch'](function () { /* non-fatal */ });
+  }
+
   function speakReply(text) {
     var words = String(text || '').trim();
     if (!words) return Promise.resolve();
@@ -757,7 +846,7 @@
       getBlob = workerPost('/tts', { text: words }, TTS_TIMEOUT).then(function (res) {
         if (!res.ok) {
           return res.text().then(function (t) {
-            throw new Error('/tts HTTP ' + res.status + (t ? ' ' + String(t).replace(/<[^>]*>/g, ' ').slice(0, 80) : ''));
+            throw new Error('/tts HTTP ' + res.status);
           });
         }
         return res.blob();
@@ -768,9 +857,7 @@
       });
     }
 
-    return getBlob.then(playAudioBlob)['catch'](function (err) {
-      var msg = err && err.name === 'AbortError' ? 'timed out' : (err && err.message ? err.message : 'failed');
-      showError('Fish Audio voice: ' + msg + ' — using device voice.');
+    return getBlob.then(playAudioBlob)['catch'](function () {
       return speak(words);
     });
   }
@@ -782,63 +869,29 @@
     if (!ac) return;
     try {
       if (ac.state === 'suspended' && ac.resume) ac.resume();
-      var t0 = ac.currentTime + 0.01;
+      var t0 = ac.currentTime + 0.005;
 
       var master = ac.createGain();
       master.gain.setValueAtTime(0.0001, t0);
-      master.gain.linearRampToValueAtTime(0.42, t0 + 0.03);
-      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
+      master.gain.linearRampToValueAtTime(0.42, t0 + 0.02);
+      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.2);
       master.connect(ac.destination);
-
-      var sweep = ac.createOscillator();
-      var sweepFilter = ac.createBiquadFilter();
-      var sweepGain = ac.createGain();
-      sweep.type = 'sawtooth';
-      sweep.frequency.setValueAtTime(140, t0);
-      sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
-      sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
-      sweepFilter.type = 'lowpass';
-      sweepFilter.Q.value = 7;
-      sweepFilter.frequency.setValueAtTime(420, t0);
-      sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
-      sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
-      sweepGain.gain.setValueAtTime(0.0001, t0);
-      sweepGain.gain.linearRampToValueAtTime(0.26, t0 + 0.05);
-      sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
-      sweep.connect(sweepFilter);
-      sweepFilter.connect(sweepGain);
-      sweepGain.connect(master);
-      sweep.start(t0);
-      sweep.stop(t0 + 1.45);
 
       var notes = [1046.5, 1318.5, 1568.0, 2093.0];
       notes.forEach(function (freq, i) {
-        var start = t0 + 0.06 + i * 0.085;
+        var start = t0 + 0.02 + i * 0.055;
         var osc = ac.createOscillator();
         var g = ac.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
         g.gain.setValueAtTime(0.0001, start);
-        g.gain.linearRampToValueAtTime(0.10, start + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
+        g.gain.linearRampToValueAtTime(0.12, start + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0005, start + 0.6);
         osc.connect(g);
         g.connect(master);
         osc.start(start);
-        osc.stop(start + 1.0);
+        osc.stop(start + 0.65);
       });
-
-      var sub = ac.createOscillator();
-      var subGain = ac.createGain();
-      sub.type = 'sine';
-      sub.frequency.setValueAtTime(95, t0);
-      sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
-      subGain.gain.setValueAtTime(0.0001, t0);
-      subGain.gain.linearRampToValueAtTime(0.3, t0 + 0.015);
-      subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
-      sub.connect(subGain);
-      subGain.connect(master);
-      sub.start(t0);
-      sub.stop(t0 + 0.45);
     } catch (e) { /* non-fatal */ }
   }
 
@@ -863,6 +916,7 @@
     jarvisBusy = true;
     state.armed = false;
     clearSilenceTimer();
+    stopCooperativeCycle();
     pauseKeyword();
     abortCommandRecognition();
     stopSnapStream();
@@ -979,6 +1033,7 @@
 
     timerId = setTimeout(function () {
       timerId = 0;
+      nativeWakeScreen();
       try { if (navigator.vibrate) navigator.vibrate([220, 120, 220, 120, 220]); } catch (e) { /* ignore */ }
       playChime();
       sayReply('Sir, your ' + label + ' timer has elapsed.', false);
@@ -1023,7 +1078,7 @@
         throw e1;
       }
       if (!data || typeof data !== 'object') {
-        throw new Error('/chat returned invalid JSON: ' + String(raw || '').slice(0, 60));
+        throw new Error('/chat returned invalid JSON');
       }
       return data;
     });
@@ -1042,21 +1097,21 @@
 
     var payload = { message: text, history: jarvisHistory };
 
-    workerPost('/chat', payload, 25000).then(readChat).then(function (data) {
+    workerPost('/chat', payload, 12000).then(readChat).then(function (data) {
       var reply = data && data.reply ? String(data.reply).trim() : '';
       if (!reply) throw new Error('/chat response missing { reply }');
 
       jarvisHistory.push({ role: 'user', content: text });
       jarvisHistory.push({ role: 'assistant', content: reply });
-      if (jarvisHistory.length > 12) jarvisHistory = jarvisHistory.slice(-12);
+      if (jarvisHistory.length > 8) jarvisHistory = jarvisHistory.slice(-8);
 
       clearError();
       return sayReply(reply, true);
     })['catch'](function (err) {
       var msg;
-      if (err && err.name === 'AbortError') msg = 'AI chat timed out after 25 seconds.';
+      if (err && err.name === 'AbortError') msg = 'AI chat timed out.';
       else if (err && err.message) msg = 'AI chat: ' + err.message;
-      else msg = 'AI chat failed (network error or CORS blocked).';
+      else msg = 'AI chat failed.';
       return uplinkError(msg);
     });
   }
@@ -1082,6 +1137,7 @@
   function startCommandRecognition() {
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+    stopCooperativeCycle();
     pauseKeyword();
     stopSnapStream();
 
@@ -1097,7 +1153,6 @@
     try {
       r = new SR();
     } catch (e) {
-      showError('Voice capture could not start: ' + (e && e.message ? e.message : 'error'));
       returnToStandby();
       return;
     }
@@ -1137,16 +1192,11 @@
     r.onerror = function (event) {
       var code = event && event.error ? event.error : 'unknown';
       if (code === 'not-allowed' || code === 'service-not-allowed') {
-        showError('Microphone permission is required for voice commands.');
-        returnToStandby();
-      } else if (code === 'audio-capture') {
-        showError('Microphone is busy with another app — close it and try again.');
+        showError('Microphone permission is required.');
         returnToStandby();
       } else if (code === 'network') {
         showError('Voice recognition needs a network connection.');
         returnToStandby();
-      } else if (code !== 'no-speech' && code !== 'aborted') {
-        showError('Voice capture error: ' + code);
       }
     };
 
@@ -1176,7 +1226,6 @@
     } catch (e) {
       state.recognizer = null;
       state.listening = false;
-      showError('Voice capture start failed: ' + (e && e.message ? e.message : 'error'));
       returnToStandby();
     }
   }
@@ -1197,14 +1246,7 @@
     }
   }
 
-  function releaseWakeLock() {
-    var lock = state.wakeLock;
-    state.wakeLock = null;
-    if (!lock) return;
-    try { lock.release(); } catch (e) { /* ignore */ }
-  }
-
-  /* ---------------- STANDBY "Jarvis" keyword channel (250ms loop) ---------------- */
+  /* ---------------- STANDBY "Jarvis" keyword channel ---------------- */
 
   function keywordSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -1233,20 +1275,15 @@
   }
 
   function ensureKeyword() {
-    if (!keywordSupported()) {
-      showError('Speech recognition is not supported in this browser.');
-      return;
-    }
+    if (!keywordSupported()) return;
     if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking) return;
     if (jarvisBusy || state.keywordRec) return;
-    if (document.hidden || document.visibilityState === 'hidden') return;
 
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     var r;
     try {
       r = new SR();
     } catch (e) {
-      showError('Standby speech recognition failed: ' + (e && e.message ? e.message : 'error'));
       return;
     }
 
@@ -1271,83 +1308,30 @@
       var code = event && event.error ? event.error : '';
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         state.keywordPaused = true;
-        showError('Speech recognition is blocked. Allow the microphone for this site in Chrome.');
-      } else if (code === 'network') {
-        showError('Speech recognition needs a network connection.');
+        showError('Microphone permission is blocked.');
       } else if (code === 'audio-capture') {
         stopSnapStream();
+        enterCooperativeDualWake();
       }
     };
 
     r.onend = function () {
       if (state.keywordRec === r) state.keywordRec = null;
       if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
-      scheduleKeyword();
+      if (!state.micConflictMode) {
+        scheduleKeyword();
+      }
     };
 
     try {
       r.start();
     } catch (e) {
       state.keywordRec = null;
-      scheduleKeyword();
+      if (!state.micConflictMode) scheduleKeyword();
     }
   }
 
-  /* ---------------- full teardown on background / reopen ---------------- */
-
-  function cleanupAudio() {
-    clearSilenceTimer();
-    stopSnapStream();
-    abortCommandRecognition();
-
-    if (state.ctx) {
-      try { state.ctx.close(); } catch (e) { /* ignore */ }
-      state.ctx = null;
-    }
-  }
-
-  function fullResetToTap() {
-    torchOff();
-    if (timerId) { clearTimeout(timerId); timerId = 0; }
-    jarvisBusy = false;
-
-    state.running = false;
-    state.armed = false;
-    state.waking = false;
-    state.inConversation = false;
-    state.listening = false;
-    state.starting = false;
-    state.tapped = false;
-    state.cand = null;
-    state.wakeUntil = 0;
-    state.wakeStart = 0;
-    state.speaking = false;
-
-    pauseKeyword();
-    cancelVoice();
-    releaseWakeLock();
-    cleanupAudio();
-
-    setPill('TAP TO INITIALISE');
-  }
-
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden || document.visibilityState === 'hidden') {
-      fullResetToTap();
-    }
-  });
-
-  window.addEventListener('pagehide', function () {
-    fullResetToTap();
-  });
-
-  window.addEventListener('pageshow', function (event) {
-    if (event.persisted || state.running || state.starting || state.ctx || state.stream || state.keywordRec || state.recognizer) {
-      fullResetToTap();
-    }
-  });
-
-  /* ---------------- first tap boot ---------------- */
+  /* ---------------- Hands-Free Auto-Boot & Tap-to-Hide ---------------- */
 
   function unlockMediaElements() {
     try {
@@ -1355,14 +1339,6 @@
       state.voiceAudio.src = SILENT_WAV;
       var p = state.voiceAudio.play();
       if (p && p['catch']) p['catch'](function () { /* ignore */ });
-    } catch (e) { /* ignore */ }
-
-    try {
-      if (window.speechSynthesis) {
-        var u = new SpeechSynthesisUtterance(' ');
-        u.volume = 0;
-        window.speechSynthesis.speak(u);
-      }
     } catch (e) { /* ignore */ }
   }
 
@@ -1372,47 +1348,29 @@
     state.starting = true;
     setPill('STARTING…', 'gold');
 
+    nativeStartBackgroundService();
     requestWakeLock();
     unlockMediaElements();
-
-    if (!window.isSecureContext) {
-      showError('Microphone needs HTTPS. Open this page over a secure connection.');
-      state.starting = false;
-      state.tapped = false;
-      setPill('TAP TO INITIALISE');
-      return;
-    }
 
     var AC = window.AudioContext || window.webkitAudioContext;
     var unlock = Promise.resolve();
 
     if (AC) {
       try {
-        if (state.ctx) {
-          try { state.ctx.close(); } catch (e) { /* ignore */ }
-          state.ctx = null;
+        if (!state.ctx) {
+          try {
+            state.ctx = new AC({ latencyHint: 'interactive' });
+          } catch (e) {
+            state.ctx = new AC();
+          }
         }
-        var audioCtx;
-        try {
-          audioCtx = new AC({ latencyHint: 'interactive' });
-        } catch (e) {
-          audioCtx = new AC();
+        if (state.ctx.resume) {
+          unlock = state.ctx.resume()['catch'](function () { /* ignore */ });
         }
-        state.ctx = audioCtx;
-        if (audioCtx.resume) {
-          unlock = audioCtx.resume()['catch'](function () { /* ignore */ });
-        }
-      } catch (e) {
-        showError('Web Audio could not initialise: ' + (e && e.message ? e.message : 'error'));
-      }
+      } catch (e) { /* ignore */ }
     }
 
     unlock.then(function () {
-      if (document.hidden || document.visibilityState === 'hidden') {
-        fullResetToTap();
-        return;
-      }
-
       state.running = true;
       state.armed = true;
       state.inConversation = false;
@@ -1420,6 +1378,7 @@
       state.listening = false;
       state.floor = 6;
       state.cand = null;
+      state.lastSnapTime = 0;
       state.lastFire = 0;
       state.wakeMix = 0;
       state.starting = false;
@@ -1428,32 +1387,33 @@
 
       clearError();
       resetPill();
+      prewarmGreeting();
 
-      /* Speech recognition gets the mic + permission prompt first.
-         Snap detection attaches 1.5s later so the two never fight over the mic. */
       ensureKeyword();
-      requestWakeLock();
-      setTimeout(startSnapStream, 1500);
-    })['catch'](function (err) {
+      setTimeout(startSnapStream, 600);
+    })['catch'](function () {
       state.starting = false;
-      state.tapped = false;
-      showError('Initialisation failed: ' + (err && err.message ? err.message : 'unknown error'));
-      cleanupAudio();
-      state.running = false;
-      state.armed = false;
-      setPill('TAP TO INITIALISE');
+      setTimeout(startStandby, 1000);
     });
   }
 
-  function firstGesture() {
-    if (state.tapped || state.running || state.starting) return;
-    state.tapped = true;
-    startStandby();
-  }
+  /* Tap anywhere while open -> hide UI to background while Jarvis keeps talking & listening */
+  document.addEventListener('pointerup', function () {
+    var now = performance.now();
+    if (now - state.lastTapHide < 400) return;
+    state.lastTapHide = now;
 
-  ['pointerup', 'touchend', 'click', 'keydown'].forEach(function (type) {
-    document.addEventListener(type, firstGesture, { passive: true });
-  });
+    if (!state.running) {
+      startStandby();
+      return;
+    }
+
+    if (state.ctx && state.ctx.state === 'suspended') {
+      try { state.ctx.resume(); } catch (e) { /* ignore */ }
+    }
+
+    nativeHideToBackground();
+  }, { passive: true });
 
   /* ---------------- render loop ---------------- */
 
@@ -1634,8 +1594,7 @@
     requestAnimationFrame(frame);
     var now = performance.now();
 
-    if (state.waking && state.wakeStart && now - state.wakeStart > 30000) {
-      showError('Wake sequence stalled for 30 seconds — returning to standby.');
+    if (state.waking && state.wakeStart && now - state.wakeStart > 25000) {
       returnToStandby();
     }
     var target = (now < state.wakeUntil || state.inConversation) ? 1 : 0;
@@ -1696,7 +1655,7 @@
     }
   }
 
-  /* ---------------- boot ---------------- */
+  /* ---------------- boot (hands-free auto-start) ---------------- */
 
   resize();
   setupManifest();
@@ -1708,8 +1667,10 @@
     } catch (e) { /* ignore */ }
   }
 
-  setPill('TAP TO INITIALISE');
   requestAnimationFrame(frame);
+
+  /* Auto-start listening immediately without requiring a tap */
+  setTimeout(startStandby, 250);
 
   if ('serviceWorker' in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
