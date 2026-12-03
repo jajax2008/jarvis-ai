@@ -81,7 +81,7 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
     }
 
     @Override
-    protected void onResume() {
+    public void onResume() {
         super.onResume();
         enableImmersiveMode();
 
@@ -93,7 +93,7 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
     }
 
     @Override
-    protected void onPause() {
+    public void onPause() {
         js("window.jarvis && window.jarvis.onAppPause && window.jarvis.onAppPause()");
         JarvisService.clearDeliverer(this);
         JarvisService.send(this, JarvisService.ACTION_UI_IDLE);
@@ -101,7 +101,7 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
     }
 
     @Override
-    protected void onDestroy() {
+    public void onDestroy() {
         JarvisService.clearDeliverer(this);
         if (tts != null) {
             try {
