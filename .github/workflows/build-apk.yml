@@ -37,21 +37,19 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Copy web files into www/
-        run: |
-          rm -rf www
-          mkdir -p www
-          cp index.html manifest.json icon-192.png icon-512.png www/
-          cp -r assets www/ 2>/dev/null || true
-          ls -la www
+      # Copies index.html, manifest.json, sw.js and both icons into www/.
+      - name: Copy web assets into www/
+        run: node scripts/setup-android.mjs
 
       - name: Add Capacitor Android platform (first run only)
         run: |
-          if [ ! -d android ]; then
+          if [ ! -f android/app/src/main/AndroidManifest.xml ]; then
             npx cap add android
           fi
 
-      - name: Inject Android permissions and WebView permission handler
+      # Installs AndroidManifest.xml, MainActivity, JarvisService, SnapDetector,
+      # SpeechListener, BootReceiver and the fullscreen theme.
+      - name: Install native shell sources
         run: node scripts/setup-android.mjs
 
       - name: Sync web assets into the Android project

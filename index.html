@@ -2,705 +2,331 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
-<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="J.A.R.V.I.S.">
 <title>J.A.R.V.I.S.</title>
-<link id="manifest" rel="manifest" href="manifest.json">
+<link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
-<link id="appleIcon" rel="apple-touch-icon" sizes="512x512" href="./icon-512.png">
+<link rel="apple-touch-icon" sizes="512x512" href="./icon-512.png">
 <style>
   :root{
-    --cyan:#00e6ff;
-    --cyan-dim:#59d8ef;
-    --gold:#ffc340;
-    --bg:#000000;
-    --pad-b:calc(16px + env(safe-area-inset-bottom));
+    --accent:#00e6ff;
+    --accent-rgb:0,230,255;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{
     margin:0;padding:0;height:100%;width:100%;
-    background:var(--bg);overflow:hidden;
-    overscroll-behavior:none;
+    background:#000;overflow:hidden;overscroll-behavior:none;
   }
   body{
-    font-family:ui-monospace,"SF Mono","Roboto Mono",Menlo,Consolas,monospace;
-    color:#bfefff;
+    color-scheme:dark;
     user-select:none;-webkit-user-select:none;
     touch-action:manipulation;
   }
-  #viz{
-    position:fixed;inset:0;width:100%;height:100%;
-    display:block;background:#000;
+
+  .stage{
+    position:fixed;inset:0;
+    display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 46%, #04141a 0%, #000 62%);
+    overflow:hidden;
+    cursor:pointer;
   }
 
-  /* ---------- top HUD ---------- */
-  .hud{
-    position:fixed;left:0;right:0;top:0;
-    padding:calc(18px + env(safe-area-inset-top)) 16px 0;
-    display:flex;flex-direction:column;align-items:center;gap:12px;
-    pointer-events:none;z-index:2;
+  .orb{
+    position:relative;
+    width:min(70vmin,420px);
+    height:min(70vmin,420px);
+    display:flex;align-items:center;justify-content:center;
+    transition:opacity .6s ease, transform .6s ease;
   }
-  .brand{
-    font-size:11px;letter-spacing:.46em;text-transform:uppercase;
-    color:var(--cyan-dim);opacity:.8;text-indent:.46em;
-  }
-  .pill{
-    display:inline-flex;align-items:center;gap:8px;
-    padding:9px 15px;border-radius:999px;
-    border:1px solid rgba(0,230,255,.34);
-    background:rgba(0,18,24,.6);
-    font-size:10px;letter-spacing:.16em;text-transform:uppercase;
-    color:#8fe9ff;white-space:normal;text-align:center;line-height:1.45;
-    max-width:min(92vw,520px);text-indent:.16em;
-    transition:border-color .25s,color .25s,background .25s;
-  }
-  .pill .dot{
-    width:6px;height:6px;border-radius:50%;
-    background:#00e6ff;flex:0 0 auto;
-    opacity:.55;
-  }
-  .pill.on .dot{opacity:1;animation:breathe 2.4s ease-in-out infinite}
-  .pill.gold{
-    border-color:rgba(255,195,64,.55);
-    background:rgba(26,19,0,.6);
-    color:#ffd98a;
-  }
-  .pill.gold .dot{background:var(--gold);opacity:1;animation:breathe 1s ease-in-out infinite}
-  @keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
 
-  /* ---------- bottom controls ---------- */
-  .controls{
-    position:fixed;left:0;right:0;bottom:0;
-    padding:0 18px var(--pad-b);
-    display:flex;flex-direction:column;align-items:center;gap:14px;
-    z-index:3;
-  }
-  /* small red line, only visible when an API call or mic step fails */
-  #errLine{
-    max-width:min(92vw,520px);width:100%;
-    min-height:0;font-size:11px;line-height:1.45;letter-spacing:.04em;
-    color:#ff5a4a;text-align:center;word-break:break-word;
-    opacity:0;max-height:0;overflow:hidden;
-    transition:opacity .2s ease,max-height .2s ease;
+  .halo{
+    position:absolute;inset:-32%;border-radius:50%;
+    background:radial-gradient(circle,
+      rgba(var(--accent-rgb),.20) 0%,
+      rgba(var(--accent-rgb),.06) 42%,
+      rgba(var(--accent-rgb),0) 70%);
+    animation:haloBreathe 6s ease-in-out infinite;
+    transition:background .6s ease;
     pointer-events:none;
   }
-  #errLine.show{opacity:1;max-height:3.2em}
 
-  @media (min-height:760px){
-    .controls{gap:16px}
+  .ring{
+    position:absolute;border-radius:50%;
+    border:1px solid rgba(var(--accent-rgb),.35);
+    transition:border-color .6s ease, border-width .6s ease;
+    pointer-events:none;
+  }
+  .ring-a{
+    inset:0;border-width:2px;
+    border-top-color:rgba(var(--accent-rgb),.9);
+    border-bottom-color:rgba(var(--accent-rgb),.9);
+    border-left-color:rgba(var(--accent-rgb),.12);
+    border-right-color:rgba(var(--accent-rgb),.12);
+    animation:spin 14s linear infinite;
+  }
+  .ring-b{
+    inset:12%;border-style:dashed;
+    border-color:rgba(var(--accent-rgb),.28);
+    animation:spinBack 22s linear infinite;
+  }
+  .ring-c{
+    inset:26%;border-color:rgba(var(--accent-rgb),.5);
+    animation:spin 9s linear infinite;
+  }
+
+  .spokes{
+    position:absolute;inset:0;border-radius:50%;
+    opacity:.7;
+    background:conic-gradient(from 0deg,
+      rgba(var(--accent-rgb),0) 0deg,
+      rgba(var(--accent-rgb),.28) 10deg,
+      rgba(var(--accent-rgb),0) 22deg,
+      rgba(var(--accent-rgb),0) 34deg,
+      rgba(var(--accent-rgb),.18) 46deg,
+      rgba(var(--accent-rgb),0) 58deg,
+      rgba(var(--accent-rgb),0) 72deg,
+      rgba(var(--accent-rgb),.22) 84deg,
+      rgba(var(--accent-rgb),0) 96deg);
+    -webkit-mask:radial-gradient(circle, transparent 36%, #000 38%, #000 61%, transparent 63%);
+    mask:radial-gradient(circle, transparent 36%, #000 38%, #000 61%, transparent 63%);
+    animation:spin 30s linear infinite;
+    pointer-events:none;
+  }
+
+  .core{
+    position:absolute;width:36%;height:36%;border-radius:50%;
+    background:radial-gradient(circle at 50% 45%,
+      #ffffff 0%,
+      rgba(var(--accent-rgb),.95) 32%,
+      rgba(var(--accent-rgb),.32) 62%,
+      rgba(var(--accent-rgb),0) 78%);
+    box-shadow:
+      0 0 40px 6px rgba(var(--accent-rgb),.45),
+      0 0 90px 18px rgba(var(--accent-rgb),.16);
+    animation:corePulse 3.6s ease-in-out infinite;
+    transition:box-shadow .6s ease, background .6s ease;
+    pointer-events:none;
+  }
+
+  .ripple{
+    position:absolute;inset:20%;border-radius:50%;
+    border:1px solid rgba(var(--accent-rgb),.55);
+    opacity:0;pointer-events:none;
+  }
+  .ripple-b{animation-delay:.9s}
+
+  /* ---------- uninitialised: a hint of light, waiting for the first tap ---------- */
+  body[data-state="uninit"]{--accent:#00e6ff;--accent-rgb:0,230,255}
+  body[data-state="uninit"] .orb{opacity:.48}
+  body[data-state="uninit"] .core{animation-duration:5.5s;filter:saturate(.75)}
+  body[data-state="uninit"] .ring-b,
+  body[data-state="uninit"] .ring-c,
+  body[data-state="uninit"] .spokes,
+  body[data-state="uninit"] .halo{opacity:.35}
+
+  /* ---------- idle: breathing standby ---------- */
+  body[data-state="idle"]{--accent:#00e6ff;--accent-rgb:0,230,255}
+  body[data-state="idle"] .orb{opacity:.92}
+  body[data-state="idle"] .core{animation-duration:3.6s}
+
+  /* ---------- listening: rings tighten, core pulses with the voice ---------- */
+  body[data-state="listening"]{--accent:#00e6ff;--accent-rgb:0,230,255}
+  body[data-state="listening"] .orb{opacity:1;transform:scale(1.03)}
+  body[data-state="listening"] .ring-a{animation-duration:5s;border-width:3px}
+  body[data-state="listening"] .ring-b{animation-duration:8s;border-color:rgba(var(--accent-rgb),.5)}
+  body[data-state="listening"] .ring-c{animation-duration:4s}
+  body[data-state="listening"] .core{
+    animation-duration:1.5s;
+    box-shadow:
+      0 0 55px 10px rgba(var(--accent-rgb),.60),
+      0 0 120px 26px rgba(var(--accent-rgb),.22);
+  }
+  body[data-state="listening"] .ripple{animation:ripple 2.4s ease-out infinite}
+  body[data-state="listening"] .ripple-b{animation-delay:1.2s}
+
+  /* ---------- thinking: gold, fast counter-rotation ---------- */
+  body[data-state="thinking"]{--accent:#ffc340;--accent-rgb:255,195,64}
+  body[data-state="thinking"] .orb{opacity:1}
+  body[data-state="thinking"] .ring-a{animation-duration:2s}
+  body[data-state="thinking"] .ring-b{animation-duration:3s}
+  body[data-state="thinking"] .ring-c{animation-duration:1.4s;animation-direction:reverse}
+  body[data-state="thinking"] .spokes{animation-duration:3s}
+  body[data-state="thinking"] .core{animation:coreFlicker .7s ease-in-out infinite}
+
+  /* ---------- speaking: gold ripples, bright core ---------- */
+  body[data-state="speaking"]{--accent:#ffc340;--accent-rgb:255,195,64}
+  body[data-state="speaking"] .orb{opacity:1}
+  body[data-state="speaking"] .ring-a{animation-duration:7s}
+  body[data-state="speaking"] .ring-b{animation-duration:12s}
+  body[data-state="speaking"] .core{
+    animation-duration:1.1s;
+    box-shadow:
+      0 0 60px 12px rgba(var(--accent-rgb),.55),
+      0 0 140px 30px rgba(var(--accent-rgb),.25);
+  }
+  body[data-state="speaking"] .ripple{animation:ripple 1.8s ease-out infinite}
+  body[data-state="speaking"] .ripple-b{animation-delay:.9s}
+
+  @keyframes haloBreathe{
+    0%,100%{transform:scale(.94);opacity:.75}
+    50%{transform:scale(1.06);opacity:1}
+  }
+  @keyframes corePulse{
+    0%,100%{transform:scale(.92);opacity:.85}
+    50%{transform:scale(1.04);opacity:1}
+  }
+  @keyframes coreFlicker{
+    0%,100%{transform:scale(.9);opacity:.8}
+    35%{transform:scale(1.08);opacity:1}
+    70%{transform:scale(.96);opacity:.9}
+  }
+  @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+  @keyframes spinBack{from{transform:rotate(360deg)}to{transform:rotate(0deg)}}
+  @keyframes ripple{
+    0%{transform:scale(.62);opacity:0}
+    18%{opacity:.55}
+    100%{transform:scale(1.55);opacity:0}
+  }
+
+  @media (prefers-reduced-motion:reduce){
+    .ring,.spokes,.core,.halo{animation-duration:12s !important}
+    .ripple{animation:none !important}
   }
 </style>
 </head>
-<body>
+<body data-state="uninit">
 
-<canvas id="viz" aria-hidden="true"></canvas>
-
-<div class="hud">
-  <div class="brand">J.A.R.V.I.S.</div>
-  <div id="pill" class="pill" role="status" aria-live="polite">
-    <span class="dot"></span><span id="pillText">INITIALISING…</span>
+<div class="stage" id="stage">
+  <div class="orb">
+    <div class="halo"></div>
+    <div class="spokes"></div>
+    <div class="ring ring-a"></div>
+    <div class="ring ring-b"></div>
+    <div class="ring ring-c"></div>
+    <div class="core"></div>
+    <div class="ripple"></div>
+    <div class="ripple ripple-b"></div>
   </div>
-</div>
-
-<div class="controls">
-  <div id="errLine" role="alert" aria-live="assertive"></div>
 </div>
 
 <script>
 (function () {
   'use strict';
 
-  var TAU = Math.PI * 2;
-  var CYAN = [0, 230, 255];
-  var GOLD = [255, 195, 64];
+  /* ------------------------------------------------------------------ *
+   *  J.A.R.V.I.S. shell — no text, one orb, five states.
+   *
+   *  Native (Capacitor / Android):
+   *    the JarvisService owns the microphone for the wake word and the
+   *    double snap; the page only speaks, thinks and asks the service for
+   *    a command turn through window.JarvisBridge.
+   *
+   *  Browser (PWA):
+   *    the page runs its own "Jarvis" keyword loop and snap detector.
+   *
+   *  Worker contract (unchanged):
+   *    POST /chat  { message, history } -> { reply, model }
+   *    POST /tts   { text }             -> audio/mpeg
+   * ------------------------------------------------------------------ */
 
-  var $ = function (id) { return document.getElementById(id); };
-  var canvas = $('viz');
-  var ctx2d = canvas.getContext('2d', { alpha: false });
-  var pillEl = $('pill'), pillText = $('pillText');
-  var errLine = $('errLine');
+  var WORKER_URL = 'https://jarvis-brain.jasper-esclamado02.workers.dev';
+  var COMMAND_SILENCE_MS = 12000;
+  var RESTART_MS = 250;
+  var BRIDGE = window.JarvisBridge || null;
 
-  var W = 360, H = 640, DPR = 1;
-
-  var RESTART_MS = 120;
-  var COMMAND_SILENCE_MS = 20000;
-  var DOUBLE_SNAP_MIN_MS = 110;
-  var DOUBLE_SNAP_MAX_MS = 700;
+  var BODY = document.body;
+  var STAGE = document.getElementById('stage');
   var SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
   var state = {
+    phase: 'uninit',
     running: false,
-    armed: false,
-    waking: false,
+    started: false,
     inConversation: false,
+    waking: false,
+    speaking: false,
+    busy: false,
     listening: false,
-    sens: 55,
 
     ctx: null,
-    source: null,
-    analyser: null,
-    freq: null,
-    stream: null,
-    snapStarting: false,
-    sampleRate: 48000,
-    binHz: 187.5,
-
-    timer: 0,
-    level: 0,
-    floor: 6,
-    cand: null,
-    lastSnapTime: 0,
-    lastFire: 0,
-
-    /* Cooperative dual-wake: if Android mutes one mic channel, alternate cleanly */
-    micConflictMode: false,
-    altTimer: 0,
-
-    wakeUntil: 0,
-    wakeStart: 0,
-    wakeMix: 0,
-
-    spectrum: new Float32Array(48),
-    barBins: new Int32Array(48),
-
-    recognizer: null,
-    commandRestart: 0,
-    silenceTimer: 0,
-
-    wakeLock: null,
     voices: [],
-    starting: false,
-    lastTapHide: 0,
-
-    keywordRec: null,
-    keywordPaused: false,
-    keywordRestart: 0,
-
     voiceAudio: null,
     speakingUrl: '',
-    speaking: false
+
+    silenceTimer: 0,
+    restartTimer: 0,
+    wakeLock: null,
+
+    history: [],
+    timerId: 0,
+    torchStream: null,
+
+    /* browser-only wake engines */
+    keywordRec: null,
+    keywordTimer: 0,
+    keywordPaused: true,
+
+    snapStream: null,
+    snapSource: null,
+    snapAnalyser: null,
+    snapFreq: null,
+    snapTimer: 0,
+    snapStarting: false,
+    snapFloor: 6,
+    snapCand: null,
+    snapLast: 0,
+    snapSampleRate: 48000,
+    snapBinHz: 187.5
   };
 
-  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
-
-  function rgba(c, a) {
-    return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')';
+  function clamp(value, min, max) {
+    return value < min ? min : (value > max ? max : value);
   }
 
-  function mixColor(a, b, t) {
-    return [
-      a[0] + (b[0] - a[0]) * t,
-      a[1] + (b[1] - a[1]) * t,
-      a[2] + (b[2] - a[2]) * t
-    ];
+  function phase(name) {
+    state.phase = name;
+    if (BODY.getAttribute('data-state') !== name) BODY.setAttribute('data-state', name);
   }
 
-  /* ---------------- Native Android Bridge helpers ---------------- */
-
-  function nativeWakeScreen() {
-    try {
-      if (window.JarvisNative && window.JarvisNative.wakeScreen) {
-        window.JarvisNative.wakeScreen();
-      }
-    } catch (e) { /* ignore */ }
+  function log(message) {
+    try { console.log('[JARVIS] ' + message); } catch (e) { /* ignore */ }
   }
 
-  function nativeHideToBackground() {
-    try {
-      if (window.JarvisNative && window.JarvisNative.hideToBackground) {
-        window.JarvisNative.hideToBackground();
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  function nativeStartBackgroundService() {
-    try {
-      if (window.JarvisNative && window.JarvisNative.startBackgroundService) {
-        window.JarvisNative.startBackgroundService();
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  /* ---------------- UI helpers ---------------- */
-
-  function setPill(text, tone) {
-    pillText.textContent = text;
-    pillEl.classList.toggle('gold', tone === 'gold');
-    pillEl.classList.toggle('on', tone === 'gold' || tone === 'wake' || tone === 'live');
-  }
-
-  function resetPill() {
-    if (!state.running) { setPill('INITIALISING…'); return; }
-    if (state.speaking) { setPill('SPEAKING…', 'gold'); return; }
-    if (jarvisBusy) { setPill('THINKING…', 'gold'); return; }
-    if (state.inConversation || state.waking || state.listening) {
-      setPill('LISTENING TO COMMAND…', 'wake');
+  function vibrate(pattern) {
+    if (BRIDGE && BRIDGE.vibrate) {
+      try { BRIDGE.vibrate(60); } catch (e) { /* ignore */ }
       return;
     }
-    setPill('STANDBY · SAY "JARVIS" OR DOUBLE-SNAP', 'live');
+    try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* ignore */ }
   }
 
-  var errTimer = 0;
+  /* ================= stuck audio / mic state ================= */
 
-  function showError(message) {
-    var text = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || 'Unknown error';
-    if (text.length > 140) text = text.slice(0, 137) + '…';
-    errLine.textContent = text;
-    errLine.classList.add('show');
-    clearTimeout(errTimer);
-    errTimer = setTimeout(clearError, 8000);
-    try { console.error('[JARVIS]', text); } catch (e) { /* ignore */ }
-  }
+  var STUCK_KEYS = [
+    'jarvis', 'jarvis.mic', 'jarvis.listening', 'jarvis.session', 'jarvis.speaking',
+    'jarvis.running', 'jarvis.inConversation', 'jarvis.wake', 'jarvis.tapped', 'jarvis.granted'
+  ];
 
-  function clearError() {
-    clearTimeout(errTimer);
-    errLine.textContent = '';
-    errLine.classList.remove('show');
-  }
-
-  /* ---------------- canvas sizing ---------------- */
-
-  function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    W = Math.max(1, canvas.clientWidth || window.innerWidth);
-    H = Math.max(1, canvas.clientHeight || window.innerHeight);
-    canvas.width = Math.round(W * DPR);
-    canvas.height = Math.round(H * DPR);
-    ctx2d.setTransform(DPR, 0, 0, DPR, 0, 0);
-  }
-
-  window.addEventListener('resize', resize, { passive: true });
-  window.addEventListener('orientationchange', function () {
-    setTimeout(resize, 250);
-  }, { passive: true });
-
-  /* ---------------- double-snap standby stream ---------------- */
-
-  function buildBars() {
-    var minF = 90, maxF = 11000;
-    for (var i = 0; i < 48; i++) {
-      var f = minF * Math.pow(maxF / minF, i / 47);
-      var idx = Math.round(f / state.binHz);
-      state.barBins[i] = clamp(idx, 1, state.freq.length - 1);
-    }
-  }
-
-  function analyze() {
-    var a = state.analyser;
-    if (!a || !state.freq) {
-      state.level *= 0.85;
-      for (var z = 0; z < 48; z++) state.spectrum[z] *= 0.85;
-      return;
-    }
-
+  function purgeStore(store) {
+    if (!store) return;
     try {
-      a.getByteFrequencyData(state.freq);
-    } catch (e) {
-      return;
-    }
-
-    var f = state.freq;
-    var n = f.length;
-    var allSum = 0, hiSum = 0, hiN = 0, loSum = 0, loN = 0, i, v, hz;
-
-    for (i = 1; i < n; i++) {
-      v = f[i];
-      hz = i * state.binHz;
-      allSum += v;
-      if (hz >= 1500 && hz <= 3800) {
-        hiSum += v; hiN++;
-      } else if (hz < 1000) {
-        loSum += v; loN++;
+      for (var i = 0; i < STUCK_KEYS.length; i++) store.removeItem(STUCK_KEYS[i]);
+      var doomed = [];
+      for (var j = 0; j < store.length; j++) {
+        var key = store.key(j);
+        if (key && key.indexOf('jarvis') === 0) doomed.push(key);
       }
-    }
-
-    var all = allSum / Math.max(1, n - 1);
-    var hi = hiN ? hiSum / hiN : 0;
-    var lo = loN ? loSum / loN : 0;
-    var concRatio = hi / Math.max(all, 1);
-    var hiToLoRatio = hi / Math.max(lo, 1);
-
-    state.level += (all / 220 - state.level) * 0.4;
-    if (state.level < 0) state.level = 0;
-    if (state.level > 1) state.level = 1;
-
-    for (i = 0; i < 48; i++) {
-      var cand = f[state.barBins[i]] / 255;
-      state.spectrum[i] += (cand - state.spectrum[i]) * 0.35;
-    }
-
-    var now = performance.now();
-
-    /* Sharp transient double-snap detection in 1500Hz–3800Hz */
-    if (state.running && state.armed && !state.inConversation && !state.waking && !state.listening && !state.speaking && !jarvisBusy) {
-      var ratio = hi / Math.max(state.floor, 1);
-      var thresh = 3.2 * (1.5 - state.sens / 100);
-
-      var gate1 = ratio >= thresh;
-      var gate2 = concRatio > 1.3;
-      var gate3 = hiToLoRatio > 1.3;
-      var gate4 = hi > 20;
-
-      if (state.cand) {
-        if (hi > state.cand.peak) state.cand.peak = hi;
-        var dt = now - state.cand.t0;
-        if (hi <= state.cand.peak * 0.55 && dt >= 8) {
-          var peak = state.cand.peak;
-          state.cand = null;
-          handleSingleSnap(now, peak);
-        } else if (dt > 60) {
-          state.floor = Math.max(state.floor, hi * 0.75);
-          state.cand = null;
-        }
-      } else if (gate1 && gate2 && gate3 && gate4 && (now - state.lastFire) > 90) {
-        state.cand = { t0: now, peak: hi };
-      }
-    }
-
-    if (!state.cand && hi < state.floor * 1.8) {
-      state.floor += (hi - state.floor) * 0.05;
-    }
-    state.floor = clamp(state.floor, 1.5, 90);
+      for (var k = 0; k < doomed.length; k++) store.removeItem(doomed[k]);
+    } catch (e) { /* private mode / quota */ }
   }
 
-  function handleSingleSnap(now, peak) {
-    state.lastFire = now;
-    state.floor = Math.max(state.floor, peak * 0.65);
-
-    var gap = now - state.lastSnapTime;
-    if (state.lastSnapTime && gap >= DOUBLE_SNAP_MIN_MS && gap <= DOUBLE_SNAP_MAX_MS) {
-      state.lastSnapTime = 0;
-      triggerWake();
-    } else {
-      state.lastSnapTime = now;
-    }
-  }
-
-  function startAnalysisLoop() {
-    stopAnalysisLoop();
-    state.timer = window.setInterval(analyze, 12);
-  }
-
-  function stopAnalysisLoop() {
-    if (state.timer) { clearInterval(state.timer); state.timer = 0; }
-  }
-
-  function stopSnapStream() {
-    stopAnalysisLoop();
-    state.cand = null;
-    state.snapStarting = false;
-
-    if (state.source) {
-      try { state.source.disconnect(); } catch (e) { /* ignore */ }
-      state.source = null;
-    }
-    if (state.stream) {
-      try {
-        state.stream.getTracks().forEach(function (t) {
-          t.onmute = null;
-          t.onended = null;
-          t.stop();
-        });
-      } catch (e) { /* ignore */ }
-      state.stream = null;
-    }
-    state.analyser = null;
-    state.freq = null;
-    state.level = 0;
-    state.spectrum.fill(0);
-  }
-
-  function startSnapStream() {
-    if (!state.running || state.stream || state.snapStarting) return Promise.resolve();
-    if (state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return Promise.resolve();
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.resolve();
-    if (!state.ctx) return Promise.resolve();
-
-    state.snapStarting = true;
-
-    var resumeCtx = Promise.resolve();
-    try {
-      if (state.ctx.state === 'suspended' && state.ctx.resume) {
-        resumeCtx = state.ctx.resume()['catch'](function () { /* ignore */ });
-      }
-    } catch (e) { /* ignore */ }
-
-    return resumeCtx.then(function () {
-      return navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          channelCount: 1
-        }
-      });
-    }).then(function (stream) {
-      state.snapStarting = false;
-      if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy || !state.ctx) {
-        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
-        return;
-      }
-
-      state.stream = stream;
-
-      var tr = stream.getAudioTracks()[0];
-      if (tr) {
-        tr.onmute = function () {
-          /* Hardware mic exclusivity detected: switch to cooperative alternating mode silently */
-          stopSnapStream();
-          enterCooperativeDualWake();
-        };
-        tr.onended = function () { stopSnapStream(); };
-      }
-
-      var source = state.ctx.createMediaStreamSource(stream);
-      var analyser = state.ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.15;
-
-      state.source = source;
-      state.analyser = analyser;
-      state.freq = new Uint8Array(analyser.frequencyBinCount);
-      state.sampleRate = state.ctx.sampleRate || 48000;
-      state.binHz = state.sampleRate / analyser.fftSize;
-
-      source.connect(analyser);
-      buildBars();
-
-      state.floor = 6;
-      state.cand = null;
-      startAnalysisLoop();
-    })['catch'](function () {
-      state.snapStarting = false;
-      enterCooperativeDualWake();
-    });
-  }
-
-  /* If Android blocks simultaneous SpeechRecognition + getUserMedia, alternate cleanly */
-  function enterCooperativeDualWake() {
-    if (state.micConflictMode) return;
-    state.micConflictMode = true;
-    scheduleCooperativeCycle('keyword');
-  }
-
-  function stopCooperativeCycle() {
-    if (state.altTimer) {
-      clearTimeout(state.altTimer);
-      state.altTimer = 0;
-    }
-  }
-
-  function scheduleCooperativeCycle(phase) {
-    stopCooperativeCycle();
-    if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
-
-    if (phase === 'keyword') {
-      stopSnapStream();
-      state.keywordPaused = false;
-      ensureKeyword();
-      state.altTimer = setTimeout(function () {
-        scheduleCooperativeCycle('snap');
-      }, 2800);
-    } else {
-      pauseKeyword();
-      setTimeout(function () {
-        if (!state.running || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
-        startSnapStream();
-      }, 120);
-      state.altTimer = setTimeout(function () {
-        scheduleCooperativeCycle('keyword');
-      }, 2200);
-    }
-  }
-
-  /* ---------------- wake & conversation flow ---------------- */
-
-  function triggerWake() {
-    if (!state.running || state.waking || state.inConversation || state.speaking || jarvisBusy) return;
-    stopCooperativeCycle();
-    pauseKeyword();
-    stopSnapStream();
-    nativeWakeScreen();
-    wake('At your service, sir.');
-  }
-
-  function clearSilenceTimer() {
-    if (state.silenceTimer) {
-      clearTimeout(state.silenceTimer);
-      state.silenceTimer = 0;
-    }
-  }
-
-  function resetSilenceTimer() {
-    clearSilenceTimer();
-    if (!state.running || !state.inConversation) return;
-    state.silenceTimer = setTimeout(function () {
-      state.silenceTimer = 0;
-      if (state.inConversation && !state.speaking && !jarvisBusy) {
-        returnToStandby();
-      }
-    }, COMMAND_SILENCE_MS);
-  }
-
-  function returnToStandby() {
-    clearSilenceTimer();
-    clearTimeout(state.commandRestart);
-    abortCommandRecognition();
-
-    state.waking = false;
-    state.inConversation = false;
-    state.listening = false;
-    jarvisBusy = false;
-    state.armed = state.running;
-    state.lastSnapTime = 0;
-    state.wakeUntil = performance.now() + 900;
-
-    if (!state.running) {
-      resetPill();
-      return;
-    }
-
-    resetPill();
-    if (state.micConflictMode) {
-      scheduleCooperativeCycle('keyword');
-    } else {
-      resumeKeyword();
-      setTimeout(startSnapStream, 600);
-    }
-  }
-
-  function wake(greeting) {
-    if (!state.running || state.waking || jarvisBusy) return;
-    stopCooperativeCycle();
-    pauseKeyword();
-    stopSnapStream();
-
-    state.waking = true;
-    state.inConversation = true;
-    state.armed = false;
-    state.wakeUntil = performance.now() + 7000;
-    state.wakeStart = performance.now();
-
-    setPill('SPEAKING…', 'gold');
-
-    try {
-      if (navigator.vibrate) navigator.vibrate([30, 50, 30]);
-    } catch (e) { /* ignore */ }
-
-    playChime();
-
-    speakReply(greeting || 'At your service, sir.').then(function () {
-      state.waking = false;
-      if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
-      enterCommandMode();
-    });
-  }
-
-  function enterCommandMode() {
-    if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
-    stopCooperativeCycle();
-    pauseKeyword();
-    stopSnapStream();
-    resetSilenceTimer();
-    setPill('LISTENING TO COMMAND…', 'wake');
-
-    clearTimeout(state.commandRestart);
-    state.commandRestart = setTimeout(function () {
-      if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
-      startCommandRecognition();
-    }, RESTART_MS);
-  }
-
-  /* ---------------- speech synthesis (en-GB fallback) ---------------- */
-
-  function loadVoices() {
-    try {
-      state.voices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
-    } catch (e) { state.voices = []; }
-  }
-
-  function pickVoice() {
-    if (!state.voices.length) loadVoices();
-    var best = null, bestScore = -1;
-
-    for (var i = 0; i < state.voices.length; i++) {
-      var v = state.voices[i];
-      var name = (v.name || '').toLowerCase();
-      var lang = (v.lang || '').toLowerCase();
-      var score = 0;
-
-      if (lang.indexOf('en-gb') === 0) score += 6;
-      else if (lang.indexOf('en') === 0) score += 2;
-      else continue;
-
-      if (/male|daniel|arthur|george|ryan|oliver|brian|guy|thomas|james/.test(name)) score += 4;
-      if (/female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy/.test(name)) score -= 5;
-      if (/google uk english male/.test(name)) score += 3;
-
-      if (score > bestScore) { bestScore = score; best = v; }
-    }
-    return best;
-  }
-
-  function speak(text) {
-    return new Promise(function (resolve) {
-      var synth = window.speechSynthesis;
-      if (!synth) {
-        resolve();
-        return;
-      }
-
-      setSpeaking(true);
-
-      var done = false;
-      var safetyTimer = 0;
-      var finish = function () {
-        if (done) return;
-        done = true;
-        clearTimeout(safetyTimer);
-        setSpeaking(false);
-        resolve();
-      };
-
-      try {
-        var utter = new SpeechSynthesisUtterance(text);
-        var voice = pickVoice();
-        if (voice) utter.voice = voice;
-        utter.lang = voice && voice.lang ? voice.lang : 'en-GB';
-        utter.rate = 1.04;
-        utter.pitch = 0.84;
-        utter.volume = 1;
-        utter.onstart = function () { setSpeaking(true); };
-        utter.onend = finish;
-        utter.onerror = function () { finish(); };
-
-        synth.cancel();
-        synth.speak(utter);
-
-        var maxWait = clamp(String(text || '').length * 85, 3500, 18000);
-        safetyTimer = setTimeout(finish, maxWait);
-      } catch (e) {
-        finish();
-      }
-    });
-  }
-
-  function cancelSpeech() {
-    try {
-      if (window.speechSynthesis) window.speechSynthesis.cancel();
-    } catch (e) { /* ignore */ }
-  }
-
-  /* ---- Fish Audio via Worker /tts with fast en-GB fallback ---- */
-
-  var TTS_TIMEOUT = 4500;
-
-  function cancelVoice() {
+  function stopAudioElement() {
     var audio = state.voiceAudio;
     if (audio) {
       audio.onplay = null;
@@ -713,33 +339,253 @@
       try { URL.revokeObjectURL(state.speakingUrl); } catch (e) { /* ignore */ }
       state.speakingUrl = '';
     }
-    cancelSpeech();
-    state.speaking = false;
   }
 
-  function abortCommandRecognition() {
-    clearTimeout(state.commandRestart);
-    var r = state.recognizer;
-    state.recognizer = null;
+  function cancelSpeechSynthesis() {
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  }
+
+  function stopKeyboard() {
+    clearTimeout(state.keywordTimer);
+    state.keywordTimer = 0;
+    var rec = state.keywordRec;
+    state.keywordRec = null;
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
+  }
+
+  function stopCommandRecognition() {
+    clearTimeout(state.restartTimer);
+    state.restartTimer = 0;
+    var rec = state.commandRec;
+    state.commandRec = null;
     state.listening = false;
-    if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
   }
 
-  function setSpeaking(on) {
-    if (on) {
-      state.speaking = true;
-      clearSilenceTimer();
-      stopCooperativeCycle();
-      pauseKeyword();
-      abortCommandRecognition();
-      stopSnapStream();
-    } else if (state.speaking) {
-      state.speaking = false;
-      if (state.running && !state.inConversation && !state.waking && !state.listening && !jarvisBusy) {
-        if (state.micConflictMode) scheduleCooperativeCycle('keyword');
-        else resumeKeyword();
-      }
+  function stopSnapStream() {
+    clearInterval(state.snapTimer);
+    state.snapTimer = 0;
+    state.snapCand = null;
+    state.snapStarting = false;
+
+    if (state.snapSource) {
+      try { state.snapSource.disconnect(); } catch (e) { /* ignore */ }
+      state.snapSource = null;
     }
+    if (state.snapStream) {
+      try {
+        state.snapStream.getTracks().forEach(function (track) {
+          track.onmute = null;
+          track.onended = null;
+          track.stop();
+        });
+      } catch (e) { /* ignore */ }
+      state.snapStream = null;
+    }
+    state.snapAnalyser = null;
+    state.snapFreq = null;
+  }
+
+  function stopWebEngines() {
+    stopKeyboard();
+    stopCommandRecognition();
+    stopSnapStream();
+  }
+
+  /**
+   * Every launch and every resume starts from a clean audio slate:
+   * stale flags are wiped, recognisers aborted, floating Audio objects stopped.
+   */
+  function purgeStuckAudioState() {
+    purgeStore(window.localStorage);
+    purgeStore(window.sessionStorage);
+
+    stopAudioElement();
+    cancelSpeechSynthesis();
+    stopWebEngines();
+    if (BRIDGE && BRIDGE.stopNativeSpeech) {
+      try { BRIDGE.stopNativeSpeech(); } catch (e) { /* ignore */ }
+    }
+
+    state.speaking = false;
+    state.waking = false;
+    state.listening = false;
+    state.busy = false;
+  }
+
+  /* ================= audio context & chime ================= */
+
+  function ensureAudioContext() {
+    if (state.ctx) {
+      try {
+        if (state.ctx.state === 'suspended' && state.ctx.resume) state.ctx.resume();
+      } catch (e) { /* ignore */ }
+      return state.ctx;
+    }
+    var Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      state.ctx = new Ctor({ latencyHint: 'interactive' });
+    } catch (e) {
+      try { state.ctx = new Ctor(); } catch (err) { state.ctx = null; }
+    }
+    try {
+      if (state.ctx && state.ctx.state === 'suspended' && state.ctx.resume) state.ctx.resume();
+    } catch (e) { /* ignore */ }
+    return state.ctx;
+  }
+
+  function unlockMediaElements() {
+    try {
+      if (!state.voiceAudio) state.voiceAudio = new Audio();
+      state.voiceAudio.src = SILENT_WAV;
+      var played = state.voiceAudio.play();
+      if (played && played['catch']) played['catch'](function () { /* ignore */ });
+    } catch (e) { /* ignore */ }
+  }
+
+  function playChime() {
+    var ac = ensureAudioContext();
+    if (!ac) return;
+    try {
+      if (ac.state === 'suspended' && ac.resume) ac.resume();
+      var t0 = ac.currentTime + 0.01;
+
+      var master = ac.createGain();
+      master.gain.setValueAtTime(0.0001, t0);
+      master.gain.linearRampToValueAtTime(0.4, t0 + 0.03);
+      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
+      master.connect(ac.destination);
+
+      var sweep = ac.createOscillator();
+      var sweepFilter = ac.createBiquadFilter();
+      var sweepGain = ac.createGain();
+      sweep.type = 'sawtooth';
+      sweep.frequency.setValueAtTime(140, t0);
+      sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
+      sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
+      sweepFilter.type = 'lowpass';
+      sweepFilter.Q.value = 7;
+      sweepFilter.frequency.setValueAtTime(420, t0);
+      sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
+      sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
+      sweepGain.gain.setValueAtTime(0.0001, t0);
+      sweepGain.gain.linearRampToValueAtTime(0.24, t0 + 0.05);
+      sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
+      sweep.connect(sweepFilter);
+      sweepFilter.connect(sweepGain);
+      sweepGain.connect(master);
+      sweep.start(t0);
+      sweep.stop(t0 + 1.45);
+
+      [1046.5, 1318.5, 1568.0, 2093.0].forEach(function (freq, index) {
+        var start = t0 + 0.06 + index * 0.085;
+        var osc = ac.createOscillator();
+        var gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(0.10, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(start);
+        osc.stop(start + 1.0);
+      });
+
+      var sub = ac.createOscillator();
+      var subGain = ac.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(95, t0);
+      sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
+      subGain.gain.setValueAtTime(0.0001, t0);
+      subGain.gain.linearRampToValueAtTime(0.28, t0 + 0.015);
+      subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
+      sub.connect(subGain);
+      subGain.connect(master);
+      sub.start(t0);
+      sub.stop(t0 + 0.45);
+    } catch (e) { /* the chime is cosmetic */ }
+  }
+
+  /* ================= voice output ================= */
+
+  function loadVoices() {
+    try {
+      state.voices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+    } catch (e) { state.voices = []; }
+  }
+
+  function pickVoice() {
+    if (!state.voices.length) loadVoices();
+    var best = null;
+    var bestScore = -1;
+
+    for (var i = 0; i < state.voices.length; i++) {
+      var voice = state.voices[i];
+      var name = (voice.name || '').toLowerCase();
+      var lang = (voice.lang || '').toLowerCase();
+      var score = 0;
+
+      if (lang.indexOf('en-gb') === 0) score += 6;
+      else if (lang.indexOf('en') === 0) score += 2;
+      else continue;
+
+      if (/male|daniel|arthur|george|ryan|oliver|brian|guy|thomas|james/.test(name)) score += 4;
+      if (/female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy/.test(name)) score -= 5;
+      if (/google uk english male/.test(name)) score += 3;
+
+      if (score > bestScore) { bestScore = score; best = voice; }
+    }
+    return best;
+  }
+
+  function speakSynthesis(text) {
+    return new Promise(function (resolve) {
+      var synth = window.speechSynthesis;
+      if (!synth) { resolve(); return; }
+
+      var finished = false;
+      var guard = 0;
+      var finish = function () {
+        if (finished) return;
+        finished = true;
+        clearTimeout(guard);
+        resolve();
+      };
+
+      guard = setTimeout(finish, clamp(text.length * 110, 3000, 25000));
+
+      try {
+        var utterance = new SpeechSynthesisUtterance(text);
+        var voice = pickVoice();
+        if (voice) utterance.voice = voice;
+        utterance.lang = voice && voice.lang ? voice.lang : 'en-GB';
+        utterance.rate = 0.98;
+        utterance.pitch = 0.82;
+        utterance.volume = 1;
+        utterance.onend = finish;
+        utterance.onerror = finish;
+
+        synth.cancel();
+        synth.speak(utterance);
+      } catch (e) {
+        finish();
+      }
+    });
+  }
+
+  function speakNative(text) {
+    return new Promise(function (resolve) {
+      var estimated = clamp(text.length * 85 + 900, 1800, 22000);
+      try { BRIDGE.speakNative(text); } catch (e) { resolve(); return; }
+      setTimeout(resolve, estimated);
+    });
+  }
+
+  function speakDevice(text) {
+    if (BRIDGE && BRIDGE.speakNative) return speakNative(text);
+    return speakSynthesis(text);
   }
 
   function playAudioBlob(blob) {
@@ -748,7 +594,7 @@
       try {
         url = URL.createObjectURL(blob);
       } catch (e) {
-        reject(e || new Error('could not create audio URL'));
+        reject(e || new Error('audio url failed'));
         return;
       }
 
@@ -759,9 +605,7 @@
       var done = false;
       var hardStop = 0;
 
-      setSpeaking(true);
-
-      var settle = function (err) {
+      var settle = function (error) {
         if (done) return;
         done = true;
         clearTimeout(hardStop);
@@ -772,13 +616,12 @@
           try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
           state.speakingUrl = '';
         }
-        setSpeaking(false);
-        if (err) reject(err); else resolve();
+        if (error) reject(error); else resolve();
       };
 
-      audio.onplay = function () { setSpeaking(true); };
+      audio.onplay = function () { /* playing */ };
       audio.onended = function () { settle(); };
-      audio.onerror = function () { settle(new Error('audio could not be decoded')); };
+      audio.onerror = function () { settle(new Error('audio decode failed')); };
       audio.preload = 'auto';
       audio.src = url;
 
@@ -792,15 +635,15 @@
       if (started && started['catch']) {
         started['catch'](function (e) { settle(e || new Error('playback blocked')); });
       }
-      hardStop = setTimeout(function () { settle(); }, 20000);
+      hardStop = setTimeout(function () { settle(); }, 30000);
     });
   }
 
-  function workerPost(path, payload, ms) {
+  function request(path, payload, timeoutMs) {
     var controller = window.AbortController ? new AbortController() : null;
     var timer = controller ? setTimeout(function () {
       try { controller.abort(); } catch (e) { /* ignore */ }
-    }, ms) : 0;
+    }, timeoutMs) : 0;
 
     return fetch(WORKER_URL.replace(/\/+$/, '') + path, {
       method: 'POST',
@@ -809,47 +652,39 @@
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
       body: JSON.stringify(payload),
       signal: controller ? controller.signal : undefined
-    }).then(function (res) {
+    }).then(function (response) {
       clearTimeout(timer);
-      return res;
-    }, function (err) {
+      return response;
+    }, function (error) {
       clearTimeout(timer);
-      throw err;
+      throw error;
     });
   }
 
   var ttsCache = {};
 
-  function prewarmGreeting() {
-    var greeting = 'At your service, sir.';
-    if (!WORKER_URL || ttsCache[greeting]) return;
-    workerPost('/tts', { text: greeting }, 8000).then(function (res) {
-      if (!res.ok) return null;
-      return res.blob();
-    }).then(function (blob) {
-      if (blob && blob.size >= 400) ttsCache[greeting] = blob;
-    })['catch'](function () { /* non-fatal */ });
-  }
-
   function speakReply(text) {
     var words = String(text || '').trim();
     if (!words) return Promise.resolve();
-    if (!WORKER_URL) return speak(words);
 
-    cancelVoice();
-    setSpeaking(true);
+    stopAudioElement();
+    cancelSpeechSynthesis();
+    state.speaking = true;
+    phase('speaking');
+
+    var finish = function () { state.speaking = false; };
+
+    if (!WORKER_URL) {
+      return speakDevice(words).then(finish, finish);
+    }
 
     var getBlob;
     if (ttsCache[words]) {
       getBlob = Promise.resolve(ttsCache[words]);
     } else {
-      getBlob = workerPost('/tts', { text: words }, TTS_TIMEOUT).then(function (res) {
-        if (!res.ok) {
-          return res.text().then(function (t) {
-            throw new Error('/tts HTTP ' + res.status);
-          });
-        }
-        return res.blob();
+      getBlob = request('/tts', { text: words }, 15000).then(function (response) {
+        if (!response.ok) throw new Error('/tts HTTP ' + response.status);
+        return response.blob();
       }).then(function (blob) {
         if (!blob || blob.size < 400) throw new Error('/tts returned no audio');
         if (words.length <= 60) ttsCache[words] = blob;
@@ -857,52 +692,136 @@
       });
     }
 
-    return getBlob.then(playAudioBlob)['catch'](function () {
-      return speak(words);
+    return getBlob.then(playAudioBlob)['catch'](function (error) {
+      log('worker voice unavailable (' + (error && error.message ? error.message : 'error') + '), using device voice');
+      return speakDevice(words);
+    }).then(finish, finish);
+  }
+
+  /* ================= conversation state machine ================= */
+
+  function markSession(active) {
+    if (!BRIDGE || !BRIDGE.setSessionActive) return;
+    try { BRIDGE.setSessionActive(!!active); } catch (e) { /* ignore */ }
+  }
+
+  function clearSilenceTimer() {
+    clearTimeout(state.silenceTimer);
+    state.silenceTimer = 0;
+  }
+
+  function resetSilenceTimer() {
+    clearSilenceTimer();
+    if (!state.running || !state.inConversation) return;
+    state.silenceTimer = setTimeout(function () {
+      state.silenceTimer = 0;
+      if (state.inConversation && !state.speaking && !state.busy) returnToStandby();
+    }, COMMAND_SILENCE_MS);
+  }
+
+  function wake(greeting) {
+    if (state.waking || state.busy) return;
+
+    state.waking = true;
+    state.inConversation = true;
+    state.running = true;
+
+    stopWebEngines();
+    if (BRIDGE && BRIDGE.stopCommand) {
+      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
+    }
+    markSession(true);
+
+    ensureAudioContext();
+    phase('speaking');
+    vibrate([30, 50, 30]);
+    playChime();
+
+    speakReply(greeting || 'At your service, sir.').then(function () {
+      state.waking = false;
+      if (!state.inConversation) return;
+      enterCommandMode();
+    }, function () {
+      state.waking = false;
+      if (state.inConversation) enterCommandMode();
     });
   }
 
-  /* ---------------- activation chime ---------------- */
-
-  function playChime() {
-    var ac = state.ctx;
-    if (!ac) return;
-    try {
-      if (ac.state === 'suspended' && ac.resume) ac.resume();
-      var t0 = ac.currentTime + 0.005;
-
-      var master = ac.createGain();
-      master.gain.setValueAtTime(0.0001, t0);
-      master.gain.linearRampToValueAtTime(0.42, t0 + 0.02);
-      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.2);
-      master.connect(ac.destination);
-
-      var notes = [1046.5, 1318.5, 1568.0, 2093.0];
-      notes.forEach(function (freq, i) {
-        var start = t0 + 0.02 + i * 0.055;
-        var osc = ac.createOscillator();
-        var g = ac.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, start);
-        g.gain.setValueAtTime(0.0001, start);
-        g.gain.linearRampToValueAtTime(0.12, start + 0.01);
-        g.gain.exponentialRampToValueAtTime(0.0005, start + 0.6);
-        osc.connect(g);
-        g.connect(master);
-        osc.start(start);
-        osc.stop(start + 0.65);
-      });
-    } catch (e) { /* non-fatal */ }
+  function enterCommandMode() {
+    if (!state.inConversation || state.speaking || state.busy) return;
+    phase('listening');
+    resetSilenceTimer();
+    clearTimeout(state.restartTimer);
+    state.restartTimer = setTimeout(startCommandCapture, RESTART_MS);
   }
 
-  /* ================= J.A.R.V.I.S. command layer ================= */
+  function startCommandCapture() {
+    if (!state.running || !state.inConversation || state.speaking || state.busy) return;
 
-  var WORKER_URL = 'https://jarvis-brain.jasper-esclamado02.workers.dev';
+    if (BRIDGE && BRIDGE.startCommand) {
+      try { BRIDGE.startCommand(); } catch (e) { log('native command turn failed'); }
+      return;
+    }
+    startWebCommandRecognition();
+  }
 
-  var jarvisHistory = [];
-  var jarvisBusy = false;
-  var torchStream = null;
-  var timerId = 0;
+  function stopCommandCapture() {
+    if (BRIDGE && BRIDGE.stopCommand) {
+      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
+      return;
+    }
+    stopCommandRecognition();
+  }
+
+  function returnToStandby() {
+    clearSilenceTimer();
+    clearTimeout(state.restartTimer);
+    stopCommandCapture();
+    stopWebEngines();
+
+    state.inConversation = false;
+    state.waking = false;
+    state.listening = false;
+    state.busy = false;
+    markSession(false);
+
+    if (!state.running) {
+      phase('uninit');
+      return;
+    }
+    phase('idle');
+    if (!BRIDGE) resumeWebEngines();
+  }
+
+  /** Second tap: kill speech, stop listening, hand the mic back to the service. */
+  function dismissAwake() {
+    cancelSpeechSynthesis();
+    stopAudioElement();
+    stopWebEngines();
+    if (BRIDGE && BRIDGE.stopCommand) {
+      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
+    }
+
+    clearSilenceTimer();
+    clearTimeout(state.restartTimer);
+
+    state.inConversation = false;
+    state.waking = false;
+    state.speaking = false;
+    state.listening = false;
+    state.busy = false;
+    markSession(false);
+
+    phase(state.running ? 'idle' : 'uninit');
+
+    if (BRIDGE && BRIDGE.dismiss) {
+      try { BRIDGE.dismiss(); } catch (e) { log('dismiss failed'); }
+      return;
+    }
+    if (state.running) resumeWebEngines();
+  }
+
+  /* ================= command handling ================= */
 
   function normalize(text) {
     return String(text || '')
@@ -913,51 +832,34 @@
   }
 
   function sayReply(text, keepConversation) {
-    jarvisBusy = true;
-    state.armed = false;
+    state.busy = true;
     clearSilenceTimer();
-    stopCooperativeCycle();
-    pauseKeyword();
-    abortCommandRecognition();
-    stopSnapStream();
-    setPill('SPEAKING…', 'gold');
+    stopCommandCapture();
+    stopWebEngines();
 
     var finish = function () {
-      jarvisBusy = false;
-      if (!state.running) {
-        resetPill();
-        return;
-      }
-      if (keepConversation !== false && state.inConversation) {
-        enterCommandMode();
-      } else {
-        returnToStandby();
-      }
+      state.busy = false;
+      if (keepConversation !== false && state.inConversation) enterCommandMode();
+      else returnToStandby();
     };
-
     return speakReply(text).then(finish, finish);
   }
 
-  /* ---- local: torch ---- */
-
   function torchOff() {
-    var stream = torchStream;
-    torchStream = null;
+    var stream = state.torchStream;
+    state.torchStream = null;
     if (!stream) return;
-    try {
-      stream.getTracks().forEach(function (t) { t.stop(); });
-    } catch (e) { /* ignore */ }
+    try { stream.getTracks().forEach(function (track) { track.stop(); }); } catch (e) { /* ignore */ }
   }
 
   function torchSet(on) {
     if (!on) {
-      if (!torchStream) { sayReply('The flashlight is already off, Sir.', true); return; }
+      if (!state.torchStream) { sayReply('The flashlight is already off, Sir.', true); return; }
       torchOff();
       sayReply('Flashlight off, Sir.', true);
       return;
     }
-
-    if (torchStream) { sayReply('The flashlight is already on, Sir.', true); return; }
+    if (state.torchStream) { sayReply('The flashlight is already on, Sir.', true); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       sayReply('This device gives me no torch, Sir.', true);
       return;
@@ -971,7 +873,7 @@
         sayReply('This camera has no torch, Sir.', true);
         return;
       }
-      torchStream = stream;
+      state.torchStream = stream;
       var applied = track.applyConstraints({ advanced: [{ torch: true }] });
       if (applied && applied['catch']) applied['catch'](function () { /* ignore */ });
       sayReply('Flashlight on, Sir.', true);
@@ -980,15 +882,12 @@
     });
   }
 
-  /* ---- local: system status ---- */
-
   function systemStatus() {
     var battery = navigator.getBattery ? navigator.getBattery() : Promise.reject(new Error('no battery api'));
-
-    battery.then(function (b) {
+    battery.then(function (info) {
       var parts = [];
-      if (b) {
-        parts.push('power at ' + Math.round(b.level * 100) + ' per cent' + (b.charging ? ' and charging' : ''));
+      if (info) {
+        parts.push('power at ' + Math.round(info.level * 100) + ' per cent' + (info.charging ? ' and charging' : ''));
       } else {
         parts.push('battery telemetry is unavailable');
       }
@@ -999,120 +898,89 @@
     });
   }
 
-  /* ---- local: timer ---- */
-
   function parseTimer(text) {
     if (text.indexOf('timer') === -1) return 0;
-    var re = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)/g;
+    var pattern = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)/g;
     var total = 0;
-    var m;
-    while ((m = re.exec(text))) {
-      var n = parseFloat(m[1]);
-      if (!isFinite(n) || n <= 0) continue;
-      var unit = m[2].charAt(0);
-      if (unit === 'h') total += n * 3600000;
-      else if (unit === 'm') total += n * 60000;
-      else total += n * 1000;
+    var match;
+    while ((match = pattern.exec(text))) {
+      var amount = parseFloat(match[1]);
+      if (!isFinite(amount) || amount <= 0) continue;
+      var unit = match[2].charAt(0);
+      if (unit === 'h') total += amount * 3600000;
+      else if (unit === 'm') total += amount * 60000;
+      else total += amount * 1000;
     }
     if (total < 1000) return 0;
     return Math.min(total, 12 * 3600000);
   }
 
   function timerLabel(ms) {
-    var secs = Math.round(ms / 1000);
-    if (secs < 120) return secs + (secs === 1 ? ' second' : ' seconds');
-    var mins = Math.round(secs / 60);
-    return mins + (mins === 1 ? ' minute' : ' minutes');
+    var seconds = Math.round(ms / 1000);
+    if (seconds < 120) return seconds + (seconds === 1 ? ' second' : ' seconds');
+    var minutes = Math.round(seconds / 60);
+    return minutes + (minutes === 1 ? ' minute' : ' minutes');
   }
 
   function startTimer(ms) {
-    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    if (state.timerId) { clearTimeout(state.timerId); state.timerId = 0; }
     var label = timerLabel(ms);
-
     sayReply('Timer set for ' + label + ', Sir.', true);
 
-    timerId = setTimeout(function () {
-      timerId = 0;
-      nativeWakeScreen();
-      try { if (navigator.vibrate) navigator.vibrate([220, 120, 220, 120, 220]); } catch (e) { /* ignore */ }
+    state.timerId = setTimeout(function () {
+      state.timerId = 0;
+      vibrate([220, 120, 220, 120, 220]);
       playChime();
       sayReply('Sir, your ' + label + ' timer has elapsed.', false);
     }, ms);
   }
-
-  /* ---- routing ---- */
 
   function runLocalCommand(text) {
     if (/\b(flashlight|torch)\b/.test(text)) {
       if (/\boff\b/.test(text)) { torchSet(false); return true; }
       if (/\bon\b/.test(text)) { torchSet(true); return true; }
     }
-
     if (/\b(system status|status report|status check|battery status|battery check|battery level)\b/.test(text)) {
       systemStatus();
       return true;
     }
-
     var ms = parseTimer(text);
     if (ms > 0) { startTimer(ms); return true; }
-
     return false;
   }
 
-  function uplinkError(message) {
-    showError(message || 'Unknown uplink failure');
-    return sayReply('I could not reach my core, Sir.', true);
-  }
-
-  function readChat(res) {
-    return res.text().then(function (raw) {
-      var data = null;
-      try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
-
-      if (!res.ok) {
-        var why = data && (data.detail || data.error || data.reply)
-          ? String(data.detail || data.error || data.reply)
-          : String(raw || '').replace(/<[^>]*>/g, ' ').slice(0, 200);
-        var e1 = new Error('/chat HTTP ' + res.status + (why ? ' — ' + why.slice(0, 120) : ''));
-        e1.status = res.status;
-        throw e1;
-      }
-      if (!data || typeof data !== 'object') {
-        throw new Error('/chat returned invalid JSON');
-      }
-      return data;
-    });
-  }
-
   function askJarvis(text) {
-    if (!WORKER_URL || WORKER_URL.indexOf('example.workers.dev') !== -1) {
-      uplinkError('The Worker URL is not configured in index.html.');
-      return;
-    }
+    state.busy = true;
+    phase('thinking');
 
-    jarvisBusy = true;
-    state.armed = false;
-    clearSilenceTimer();
-    setPill('THINKING…', 'gold');
+    var payload = { message: text, history: state.history };
 
-    var payload = { message: text, history: jarvisHistory };
+    request('/chat', payload, 25000).then(function (response) {
+      return response.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+        if (!response.ok) {
+          throw new Error('/chat HTTP ' + response.status);
+        }
+        if (!data || typeof data !== 'object' || !data.reply) {
+          throw new Error('/chat response missing reply');
+        }
+        return data;
+      });
+    }).then(function (data) {
+      var reply = String(data.reply).trim();
+      state.history.push({ role: 'user', content: text });
+      state.history.push({ role: 'assistant', content: reply });
+      if (state.history.length > 12) state.history = state.history.slice(-12);
 
-    workerPost('/chat', payload, 12000).then(readChat).then(function (data) {
-      var reply = data && data.reply ? String(data.reply).trim() : '';
-      if (!reply) throw new Error('/chat response missing { reply }');
-
-      jarvisHistory.push({ role: 'user', content: text });
-      jarvisHistory.push({ role: 'assistant', content: reply });
-      if (jarvisHistory.length > 8) jarvisHistory = jarvisHistory.slice(-8);
-
-      clearError();
-      return sayReply(reply, true);
-    })['catch'](function (err) {
-      var msg;
-      if (err && err.name === 'AbortError') msg = 'AI chat timed out.';
-      else if (err && err.message) msg = 'AI chat: ' + err.message;
-      else msg = 'AI chat failed.';
-      return uplinkError(msg);
+      state.busy = false;
+      if (state.inConversation) sayReply(reply, true);
+      else returnToStandby();
+    })['catch'](function (error) {
+      log('chat failed: ' + (error && error.message ? error.message : 'unknown'));
+      state.busy = false;
+      if (state.inConversation) sayReply('I could not reach my core, Sir.', true);
+      else returnToStandby();
     });
   }
 
@@ -1123,150 +991,33 @@
       else returnToStandby();
       return;
     }
-
-    clearSilenceTimer();
-    abortCommandRecognition();
-    state.wakeUntil = performance.now() + 900;
+    resetSilenceTimer();
 
     if (runLocalCommand(text)) return;
     askJarvis(text);
   }
 
-  /* ---------------- active COMMAND speech recognition ---------------- */
+  /* ================= browser wake engines ================= */
 
-  function startCommandRecognition() {
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    stopCooperativeCycle();
-    pauseKeyword();
-    stopSnapStream();
-
-    if (!SR) {
-      showError('Voice capture is not supported in this browser.');
-      returnToStandby();
-      return;
-    }
-
-    if (!state.running || !state.inConversation || state.speaking || jarvisBusy) return;
-
-    var r;
-    try {
-      r = new SR();
-    } catch (e) {
-      returnToStandby();
-      return;
-    }
-
-    var handled = false;
-    var latestTranscript = '';
-
-    state.recognizer = r;
-    state.listening = true;
-    r.lang = 'en-GB';
-    r.interimResults = true;
-    r.continuous = false;
-    r.maxAlternatives = 1;
-
-    r.onstart = function () {
-      setPill('LISTENING TO COMMAND…', 'wake');
-    };
-
-    r.onresult = function (event) {
-      var text = '';
-      var isFinal = false;
-      for (var i = event.resultIndex; i < event.results.length; i++) {
-        text += event.results[i][0].transcript;
-        if (event.results[i].isFinal) isFinal = true;
-      }
-      text = text.trim();
-      if (text) {
-        latestTranscript = text;
-        resetSilenceTimer();
-      }
-      if (isFinal && text && !handled) {
-        handled = true;
-        handleCommand(text);
-      }
-    };
-
-    r.onerror = function (event) {
-      var code = event && event.error ? event.error : 'unknown';
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        showError('Microphone permission is required.');
-        returnToStandby();
-      } else if (code === 'network') {
-        showError('Voice recognition needs a network connection.');
-        returnToStandby();
-      }
-    };
-
-    r.onend = function () {
-      if (state.recognizer !== r) return;
-      state.recognizer = null;
-      state.listening = false;
-
-      if (!handled && latestTranscript && state.inConversation) {
-        handled = true;
-        handleCommand(latestTranscript);
-        return;
-      }
-
-      if (!handled && state.running && state.inConversation && !state.speaking && !jarvisBusy && state.silenceTimer) {
-        clearTimeout(state.commandRestart);
-        state.commandRestart = setTimeout(function () {
-          if (state.running && state.inConversation && !state.speaking && !jarvisBusy && state.silenceTimer) {
-            startCommandRecognition();
-          }
-        }, RESTART_MS);
-      }
-    };
-
-    try {
-      r.start();
-    } catch (e) {
-      state.recognizer = null;
-      state.listening = false;
-      returnToStandby();
-    }
+  function resumeWebEngines() {
+    if (BRIDGE || !state.running) return;
+    ensureKeyword();
+    setTimeout(startSnapStream, 1500);
   }
-
-  /* ---------------- wake lock ---------------- */
-
-  function requestWakeLock() {
-    if (!('wakeLock' in navigator) || !navigator.wakeLock) return Promise.resolve();
-    try {
-      return navigator.wakeLock.request('screen').then(function (lock) {
-        state.wakeLock = lock;
-        lock.addEventListener('release', function () {
-          if (state.wakeLock === lock) state.wakeLock = null;
-        });
-      })['catch'](function () { /* not fatal */ });
-    } catch (e) {
-      return Promise.resolve();
-    }
-  }
-
-  /* ---------------- STANDBY "Jarvis" keyword channel ---------------- */
 
   function keywordSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
   function scheduleKeyword() {
-    clearTimeout(state.keywordRestart);
-    state.keywordRestart = setTimeout(ensureKeyword, RESTART_MS);
-  }
-
-  function stopKeyword() {
-    clearTimeout(state.keywordRestart);
-    var r = state.keywordRec;
-    state.keywordRec = null;
-    if (r) { try { r.abort(); } catch (e) { /* ignore */ } }
+    if (BRIDGE) return;
+    clearTimeout(state.keywordTimer);
+    state.keywordTimer = setTimeout(ensureKeyword, RESTART_MS);
   }
 
   function pauseKeyword() {
     state.keywordPaused = true;
-    stopKeyword();
+    stopKeyboard();
   }
 
   function resumeKeyword() {
@@ -1275,402 +1026,485 @@
   }
 
   function ensureKeyword() {
+    if (BRIDGE || !state.running || state.keywordPaused) return;
+    if (state.inConversation || state.waking || state.listening || state.speaking || state.busy) return;
+    if (state.keywordRec) return;
+    if (document.hidden) return;
     if (!keywordSupported()) return;
-    if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking) return;
-    if (jarvisBusy || state.keywordRec) return;
 
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    var r;
+    var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var rec;
     try {
-      r = new SR();
+      rec = new Recognition();
     } catch (e) {
+      scheduleKeyword();
       return;
     }
 
-    state.keywordRec = r;
-    r.lang = 'en-GB';
-    r.continuous = false;
-    r.interimResults = true;
-    r.maxAlternatives = 3;
+    state.keywordRec = rec;
+    rec.lang = 'en-GB';
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 3;
 
-    r.onresult = function (event) {
+    rec.onresult = function (event) {
       var said = '';
       for (var i = event.resultIndex; i < event.results.length; i++) {
         for (var a = 0; a < event.results[i].length; a++) {
           said += ' ' + event.results[i][a].transcript;
         }
       }
-      if (!/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) return;
-      triggerWake();
+      if (/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) wake('At your service, sir.');
     };
 
-    r.onerror = function (event) {
+    rec.onerror = function (event) {
       var code = event && event.error ? event.error : '';
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         state.keywordPaused = true;
-        showError('Microphone permission is blocked.');
       } else if (code === 'audio-capture') {
         stopSnapStream();
-        enterCooperativeDualWake();
       }
     };
 
-    r.onend = function () {
-      if (state.keywordRec === r) state.keywordRec = null;
-      if (!state.running || state.keywordPaused || state.inConversation || state.waking || state.listening || state.speaking || jarvisBusy) return;
-      if (!state.micConflictMode) {
-        scheduleKeyword();
-      }
+    rec.onend = function () {
+      if (state.keywordRec === rec) state.keywordRec = null;
+      if (!state.running || state.keywordPaused || state.inConversation || state.speaking) return;
+      scheduleKeyword();
     };
 
     try {
-      r.start();
+      rec.start();
     } catch (e) {
       state.keywordRec = null;
-      if (!state.micConflictMode) scheduleKeyword();
+      scheduleKeyword();
     }
   }
 
-  /* ---------------- Hands-Free Auto-Boot & Tap-to-Hide ---------------- */
+  function buildBars() {
+    var minF = 90;
+    var maxF = 11000;
+    if (!state.snapBars) state.snapBars = new Int32Array(48);
+    for (var i = 0; i < 48; i++) {
+      var freq = minF * Math.pow(maxF / minF, i / 47);
+      var index = Math.round(freq / state.snapBinHz);
+      state.snapBars[i] = clamp(index, 1, state.snapFreq.length - 1);
+    }
+  }
 
-  function unlockMediaElements() {
+  /** Standby snap detection; only used outside the APK, where the service owns it. */
+  function analyzeSnap() {
+    var analyser = state.snapAnalyser;
+    var freq = state.snapFreq;
+    if (!analyser || !freq) return;
+
     try {
-      if (!state.voiceAudio) state.voiceAudio = new Audio();
-      state.voiceAudio.src = SILENT_WAV;
-      var p = state.voiceAudio.play();
-      if (p && p['catch']) p['catch'](function () { /* ignore */ });
-    } catch (e) { /* ignore */ }
-  }
-
-  function startStandby() {
-    if (state.running || state.starting) return;
-
-    state.starting = true;
-    setPill('STARTING…', 'gold');
-
-    nativeStartBackgroundService();
-    requestWakeLock();
-    unlockMediaElements();
-
-    var AC = window.AudioContext || window.webkitAudioContext;
-    var unlock = Promise.resolve();
-
-    if (AC) {
-      try {
-        if (!state.ctx) {
-          try {
-            state.ctx = new AC({ latencyHint: 'interactive' });
-          } catch (e) {
-            state.ctx = new AC();
-          }
-        }
-        if (state.ctx.resume) {
-          unlock = state.ctx.resume()['catch'](function () { /* ignore */ });
-        }
-      } catch (e) { /* ignore */ }
+      analyser.getByteFrequencyData(freq);
+    } catch (e) {
+      return;
     }
 
-    unlock.then(function () {
-      state.running = true;
-      state.armed = true;
-      state.inConversation = false;
-      state.waking = false;
-      state.listening = false;
-      state.floor = 6;
-      state.cand = null;
-      state.lastSnapTime = 0;
-      state.lastFire = 0;
-      state.wakeMix = 0;
-      state.starting = false;
-      state.keywordPaused = false;
-      state.speaking = false;
+    var sum = 0;
+    var highSum = 0;
+    var highCount = 0;
+    var lowSum = 0;
+    var lowCount = 0;
 
-      clearError();
-      resetPill();
-      prewarmGreeting();
+    for (var i = 1; i < freq.length; i++) {
+      var value = freq[i];
+      var hz = i * state.snapBinHz;
+      sum += value;
+      if (hz >= 1500 && hz <= 3500) { highSum += value; highCount++; }
+      else if (hz < 1000) { lowSum += value; lowCount++; }
+    }
 
-      ensureKeyword();
-      setTimeout(startSnapStream, 600);
+    var average = sum / Math.max(1, freq.length - 1);
+    var high = highCount ? highSum / highCount : 0;
+    var low = lowCount ? lowSum / lowCount : 0;
+    var concentration = high / Math.max(average, 1);
+    var highToLow = high / Math.max(low, 1);
+    var now = performance.now();
+
+    if (state.running && !state.inConversation && !state.waking && !state.listening && !state.speaking && !state.busy) {
+      var ratio = high / Math.max(state.snapFloor, 1);
+      var threshold = 3.5 * (1.5 - 50 / 100);
+
+      if (state.snapCand) {
+        if (high > state.snapCand.peak) state.snapCand.peak = high;
+        var dt = now - state.snapCand.t0;
+        if (high <= state.snapCand.peak * 0.5 && dt >= 8) {
+          state.snapCand = null;
+          if (now - state.snapLast > 350) {
+            state.snapLast = now;
+            wake('At your service, sir.');
+            return;
+          }
+        } else if (dt > 55) {
+          state.snapFloor = Math.max(state.snapFloor, high * 0.75);
+          state.snapCand = null;
+        }
+      } else if (ratio >= threshold && concentration > 1.35 && highToLow > 1.35 && high > 22 && now - state.snapLast > 350) {
+        state.snapCand = { t0: now, peak: high };
+      }
+    }
+
+    if (!state.snapCand && high < state.snapFloor * 1.8) {
+      state.snapFloor += (high - state.snapFloor) * 0.05;
+    }
+    state.snapFloor = clamp(state.snapFloor, 1.5, 90);
+  }
+
+  function startSnapStream() {
+    if (BRIDGE || !state.running || state.snapStream || state.snapStarting) return;
+    if (state.inConversation || state.waking || state.listening || state.speaking || state.busy) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+
+    var ctx = ensureAudioContext();
+    if (!ctx) return;
+
+    state.snapStarting = true;
+    var resumed = Promise.resolve();
+    try {
+      if (ctx.state === 'suspended' && ctx.resume) resumed = ctx.resume()['catch'](function () { /* ignore */ });
+    } catch (e) { /* ignore */ }
+
+    resumed.then(function () {
+      return navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1
+        }
+      });
+    }).then(function (stream) {
+      state.snapStarting = false;
+      if (!state.running || state.inConversation || state.speaking || state.busy) {
+        try { stream.getTracks().forEach(function (track) { track.stop(); }); } catch (e) { /* ignore */ }
+        return;
+      }
+
+      state.snapStream = stream;
+
+      var track = stream.getAudioTracks()[0];
+      if (track) {
+        track.onmute = function () { stopSnapStream(); };
+        track.onended = function () { stopSnapStream(); };
+      }
+
+      var source = ctx.createMediaStreamSource(stream);
+      var analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.15;
+
+      state.snapSource = source;
+      state.snapAnalyser = analyser;
+      state.snapFreq = new Uint8Array(analyser.frequencyBinCount);
+      state.snapSampleRate = ctx.sampleRate || 48000;
+      state.snapBinHz = state.snapSampleRate / analyser.fftSize;
+
+      source.connect(analyser);
+      buildBars();
+
+      state.snapFloor = 6;
+      state.snapCand = null;
+      clearInterval(state.snapTimer);
+      state.snapTimer = setInterval(analyzeSnap, 12);
     })['catch'](function () {
-      state.starting = false;
-      setTimeout(startStandby, 1000);
+      state.snapStarting = false;
     });
   }
 
-  /* Tap anywhere while open -> hide UI to background while Jarvis keeps talking & listening */
-  document.addEventListener('pointerup', function () {
-    var now = performance.now();
-    if (now - state.lastTapHide < 400) return;
-    state.lastTapHide = now;
+  /* ================= browser command recognition ================= */
+
+  function startWebCommandRecognition() {
+    var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      log('speech recognition unavailable');
+      returnToStandby();
+      return;
+    }
+    if (!state.running || !state.inConversation || state.speaking || state.busy) return;
+
+    pauseKeyword();
+    stopSnapStream();
+
+    var rec;
+    try {
+      rec = new Recognition();
+    } catch (e) {
+      returnToStandby();
+      return;
+    }
+
+    var handled = false;
+    var transcript = '';
+
+    state.commandRec = rec;
+    state.listening = true;
+    rec.lang = 'en-GB';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = function (event) {
+      var text = '';
+      var isFinal = false;
+      for (var i = event.resultIndex; i < event.results.length; i++) {
+        text += event.results[i][0].transcript;
+        if (event.results[i].isFinal) isFinal = true;
+      }
+      text = text.trim();
+      if (text) {
+        transcript = text;
+        resetSilenceTimer();
+      }
+      if (isFinal && text && !handled) {
+        handled = true;
+        handleCommand(text);
+      }
+    };
+
+    rec.onerror = function (event) {
+      var code = event && event.error ? event.error : 'unknown';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        returnToStandby();
+      }
+    };
+
+    rec.onend = function () {
+      if (state.commandRec !== rec) return;
+      state.commandRec = null;
+      state.listening = false;
+
+      if (!handled && transcript && state.inConversation) {
+        handled = true;
+        handleCommand(transcript);
+        return;
+      }
+      if (!handled && state.running && state.inConversation && !state.speaking && !state.busy && state.silenceTimer) {
+        clearTimeout(state.restartTimer);
+        state.restartTimer = setTimeout(function () {
+          if (state.running && state.inConversation && !state.speaking && !state.busy) {
+            startWebCommandRecognition();
+          }
+        }, RESTART_MS);
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      state.commandRec = null;
+      state.listening = false;
+      returnToStandby();
+    }
+  }
+
+  /* ================= wake lock ================= */
+
+  function requestWakeLock() {
+    if (!('wakeLock' in navigator) || !navigator.wakeLock) return;
+    try {
+      navigator.wakeLock.request('screen').then(function (lock) {
+        state.wakeLock = lock;
+        lock.addEventListener('release', function () {
+          if (state.wakeLock === lock) state.wakeLock = null;
+        });
+      })['catch'](function () { /* not fatal */ });
+    } catch (e) { /* ignore */ }
+  }
+
+  function releaseWakeLock() {
+    var lock = state.wakeLock;
+    state.wakeLock = null;
+    if (!lock) return;
+    try { lock.release(); } catch (e) { /* ignore */ }
+  }
+
+  /* ================= tap handling ================= */
+
+  /**
+   * First tap unlocks audio, takes the permissions and starts the standby
+   * listener. Any tap while awake dismisses the overlay and hands the
+   * microphone back to the service.
+   */
+  function onTap(event) {
+    if (event && event.preventDefault && event.type === 'keydown') event.preventDefault();
+
+    if (state.inConversation || state.speaking || state.waking || state.busy) {
+      dismissAwake();
+      return;
+    }
 
     if (!state.running) {
       startStandby();
       return;
     }
 
-    if (state.ctx && state.ctx.state === 'suspended') {
-      try { state.ctx.resume(); } catch (e) { /* ignore */ }
-    }
+    /* idle: recover from a microphone the OS or another app took away */
+    purgeStuckAudioState();
+    ensureAudioContext();
+    phase('idle');
+    markSession(false);
+    if (!BRIDGE) resumeWebEngines();
+  }
 
-    nativeHideToBackground();
-  }, { passive: true });
+  function startStandby() {
+    if (state.running) return;
 
-  /* ---------------- render loop ---------------- */
+    state.started = true;
+    purgeStuckAudioState();
 
-  function draw(t, now) {
-    var level = state.level;
-    var wakeMix = state.wakeMix;
+    ensureAudioContext();
+    unlockMediaElements();
+    requestWakeLock();
 
-    ctx2d.fillStyle = '#000000';
-    ctx2d.fillRect(0, 0, W, H);
+    state.running = true;
+    state.inConversation = false;
+    state.waking = false;
+    state.speaking = false;
+    state.listening = false;
+    state.busy = false;
 
-    var cx = W / 2;
-    var cy = H * 0.42;
-    var R = Math.min(W * 0.9, H * 0.62) * 0.33;
-    if (R < 46) R = 46;
+    phase('idle');
+    markSession(false);
 
-    var c = mixColor(CYAN, GOLD, wakeMix);
-    var pulse = 1 + level * 0.07 + wakeMix * (0.018 + 0.035 * Math.sin(t * 0.014));
-    var breath = 0.5 + 0.5 * Math.sin(t * 0.0011);
-
-    /* halo */
-    var haloR = R * 1.55 * pulse;
-    var halo = ctx2d.createRadialGradient(cx, cy, R * 0.12, cx, cy, haloR);
-    halo.addColorStop(0, rgba(c, 0.09 + 0.2 * level + 0.07 * wakeMix));
-    halo.addColorStop(0.45, rgba(c, 0.04 + 0.09 * level));
-    halo.addColorStop(1, rgba(c, 0));
-    ctx2d.fillStyle = halo;
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, haloR, 0, TAU);
-    ctx2d.fill();
-
-    /* idle breathing core glow before start */
-    if (!state.running) {
-      var idle = ctx2d.createRadialGradient(cx, cy, 0, cx, cy, R * 0.9);
-      idle.addColorStop(0, rgba(CYAN, 0.10 + 0.06 * breath));
-      idle.addColorStop(1, rgba(CYAN, 0));
-      ctx2d.fillStyle = idle;
-      ctx2d.beginPath();
-      ctx2d.arc(cx, cy, R * 0.9, 0, TAU);
-      ctx2d.fill();
-    }
-
-    /* wake shockwave */
-    if (wakeMix > 0.01 && state.wakeStart) {
-      var age = (now - state.wakeStart) / 1000;
-      if (age >= 0 && age < 1.6) {
-        var p = age / 1.6;
-        ctx2d.strokeStyle = rgba(GOLD, (1 - p) * 0.5 * wakeMix);
-        ctx2d.lineWidth = Math.max(1, R * 0.012 * (1 - p));
-        ctx2d.beginPath();
-        ctx2d.arc(cx, cy, R * (0.6 + p * 1.6), 0, TAU);
-        ctx2d.stroke();
+    if (BRIDGE) {
+      if (BRIDGE.startService) {
+        try { BRIDGE.startService(); } catch (e) { log('service start failed'); }
       }
+      return;
     }
 
-    /* outer segmented ring */
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    ctx2d.rotate(t * 0.00022);
-    var segs = 60;
-    ctx2d.lineWidth = Math.max(1, R * 0.016);
-    ctx2d.lineCap = 'butt';
-    for (var i = 0; i < segs; i++) {
-      if (i % 5 === 0) continue;
-      var a0 = (i / segs) * TAU;
-      var a1 = ((i + 0.62) / segs) * TAU;
-      ctx2d.strokeStyle = rgba(c, 0.4 + 0.34 * level + 0.18 * wakeMix);
-      ctx2d.beginPath();
-      ctx2d.arc(0, 0, R * pulse, a0, a1);
-      ctx2d.stroke();
-    }
-    ctx2d.restore();
-
-    /* thin containment ring + ticks */
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    ctx2d.rotate(-t * 0.00012);
-    ctx2d.strokeStyle = rgba(c, 0.34);
-    ctx2d.lineWidth = 1;
-    ctx2d.beginPath();
-    ctx2d.arc(0, 0, R * 1.12 * pulse, 0, TAU);
-    ctx2d.stroke();
-    for (var k = 0; k < 4; k++) {
-      var ka = (k / 4) * TAU;
-      ctx2d.strokeStyle = rgba(c, 0.55);
-      ctx2d.lineWidth = Math.max(1, R * 0.008);
-      ctx2d.beginPath();
-      ctx2d.moveTo(Math.cos(ka) * R * 1.07 * pulse, Math.sin(ka) * R * 1.07 * pulse);
-      ctx2d.lineTo(Math.cos(ka) * R * 1.17 * pulse, Math.sin(ka) * R * 1.17 * pulse);
-      ctx2d.stroke();
-    }
-    ctx2d.restore();
-
-    /* audio spectrum bars (radial, 48) */
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    var bars = 48;
-    ctx2d.lineWidth = Math.max(1, R * 0.011);
-    ctx2d.lineCap = 'round';
-    for (var b = 0; b < bars; b++) {
-      var mag = clamp(state.spectrum[b] || 0, 0, 1);
-      var ang = (b / bars) * TAU - Math.PI / 2;
-      var r0 = R * 0.42 * pulse;
-      var r1 = r0 + R * (0.04 + 0.20 * mag) * (1 + wakeMix * 0.25);
-      ctx2d.strokeStyle = rgba(c, 0.18 + 0.7 * mag);
-      ctx2d.beginPath();
-      ctx2d.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
-      ctx2d.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
-      ctx2d.stroke();
-    }
-    ctx2d.restore();
-
-    /* coil ring — 12 trapezoids */
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    ctx2d.rotate(-t * 0.00042);
-    var coils = 12;
-    for (var q = 0; q < coils; q++) {
-      var ang0 = (q / coils) * TAU;
-      var w = (TAU / coils) * 0.3;
-      var inner = R * 0.6 * pulse;
-      var outer = R * 0.8 * pulse;
-      var amp = state.spectrum[(q * 4) % 48] || 0;
-      ctx2d.fillStyle = rgba(c, 0.08 + 0.45 * amp + 0.12 * level + 0.1 * wakeMix);
-      ctx2d.beginPath();
-      ctx2d.moveTo(Math.cos(ang0 - w) * inner, Math.sin(ang0 - w) * inner);
-      ctx2d.lineTo(Math.cos(ang0 + w) * inner, Math.sin(ang0 + w) * inner);
-      ctx2d.lineTo(Math.cos(ang0 + w * 1.55) * outer, Math.sin(ang0 + w * 1.55) * outer);
-      ctx2d.lineTo(Math.cos(ang0 - w * 1.55) * outer, Math.sin(ang0 - w * 1.55) * outer);
-      ctx2d.closePath();
-      ctx2d.fill();
-    }
-    ctx2d.restore();
-
-    /* inner counter-rotating arcs */
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    ctx2d.rotate(t * 0.0006);
-    ctx2d.lineWidth = Math.max(1, R * 0.022);
-    ctx2d.strokeStyle = rgba(c, 0.55 + 0.25 * level);
-    for (var arc = 0; arc < 3; arc++) {
-      var start = (arc / 3) * TAU + 0.25;
-      ctx2d.beginPath();
-      ctx2d.arc(0, 0, R * 0.34 * pulse, start, start + 0.95);
-      ctx2d.stroke();
-    }
-    ctx2d.restore();
-
-    /* core */
-    var coreR = R * 0.19 * pulse;
-    var core = ctx2d.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.4);
-    core.addColorStop(0, 'rgba(255,255,255,' + (0.55 + 0.4 * level + 0.25 * wakeMix) + ')');
-    core.addColorStop(0.32, rgba(c, 0.85));
-    core.addColorStop(0.72, rgba(c, 0.22));
-    core.addColorStop(1, rgba(c, 0));
-    ctx2d.fillStyle = core;
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, coreR * 2.4, 0, TAU);
-    ctx2d.fill();
-
-    ctx2d.save();
-    ctx2d.translate(cx, cy);
-    ctx2d.rotate(-t * 0.0009);
-    ctx2d.beginPath();
-    for (var v3 = 0; v3 < 3; v3++) {
-      var va = (v3 / 3) * TAU - Math.PI / 2;
-      var vx = Math.cos(va) * R * 0.17;
-      var vy = Math.sin(va) * R * 0.17;
-      if (v3 === 0) ctx2d.moveTo(vx, vy); else ctx2d.lineTo(vx, vy);
-    }
-    ctx2d.closePath();
-    ctx2d.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * level) + ')';
-    ctx2d.lineWidth = Math.max(1, R * 0.012);
-    ctx2d.stroke();
-    ctx2d.restore();
+    resumeWebEngines();
   }
 
-  function frame(t) {
-    requestAnimationFrame(frame);
-    var now = performance.now();
+  STAGE.addEventListener('click', onTap, { passive: true });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') onTap(event);
+  });
 
-    if (state.waking && state.wakeStart && now - state.wakeStart > 25000) {
-      returnToStandby();
+  /* ================= native bridge ================= */
+
+  window.jarvis = {
+    /** The service heard "Jarvis" or a double snap. */
+    onNativeWake: function () {
+      if (state.waking) return;
+      purgeStuckAudioState();
+      state.running = true;
+      state.started = true;
+      ensureAudioContext();
+      requestWakeLock();
+      state.inConversation = true;
+      wake('At your service, sir.');
+    },
+
+    /** The activity came back to the foreground. */
+    onAppResume: function () {
+      purgeStuckAudioState();
+      if (state.waking || state.inConversation) return;
+      if (state.running) {
+        ensureAudioContext();
+        requestWakeLock();
+        phase('idle');
+        return;
+      }
+      phase('uninit');
+    },
+
+    /** The activity left the foreground: release the microphone to the service. */
+    onAppPause: function () {
+      cancelSpeechSynthesis();
+      stopAudioElement();
+      stopWebEngines();
+      if (BRIDGE && BRIDGE.stopCommand) {
+        try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
+      }
+      state.speaking = false;
+      state.listening = false;
+      clearSilenceTimer();
+      markSession(false);
+    },
+
+    /** A finished command turn from the native recogniser. */
+    onCommandResult: function (text) {
+      if (!state.running) return;
+      if (!state.inConversation) {
+        state.inConversation = true;
+        markSession(true);
+      }
+      resetSilenceTimer();
+      handleCommand(text);
+    },
+
+    /** The native recogniser reported a problem. */
+    onCommandError: function (code) {
+      log('native command: ' + code);
+      if (!state.inConversation || state.speaking || state.busy) return;
+      if (code === 'no-speech' || code === 'no-match') {
+        if (state.silenceTimer) {
+          clearTimeout(state.restartTimer);
+          state.restartTimer = setTimeout(startCommandCapture, RESTART_MS);
+        }
+        return;
+      }
+      if (code === 'unsupported' || code === 'permission') returnToStandby();
     }
-    var target = (now < state.wakeUntil || state.inConversation) ? 1 : 0;
-    state.wakeMix += (target - state.wakeMix) * (target > state.wakeMix ? 0.09 : 0.03);
-    if (state.wakeMix < 0.002) state.wakeMix = 0;
-    draw(t, now);
-  }
+  };
 
-  /* ---------------- PWA manifest ---------------- */
+  /* ================= lifecycle ================= */
 
-  function makeIcon(size) {
-    var c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    var g = c.getContext('2d');
-    var cx = size / 2, cy = size / 2, R = size * 0.34;
-
-    g.fillStyle = '#000000';
-    g.fillRect(0, 0, size, size);
-
-    g.strokeStyle = '#00e6ff';
-    g.lineWidth = Math.max(2, size * 0.028);
-    var segs = 12;
-    for (var i = 0; i < segs; i++) {
-      var a0 = (i / segs) * TAU;
-      var a1 = ((i + 0.6) / segs) * TAU;
-      g.beginPath();
-      g.arc(cx, cy, R, a0, a1);
-      g.stroke();
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      cancelSpeechSynthesis();
+      stopAudioElement();
+      stopWebEngines();
+      state.speaking = false;
+      state.listening = false;
+      clearSilenceTimer();
+      markSession(false);
+      return;
     }
-
-    g.lineWidth = Math.max(2, size * 0.02);
-    g.beginPath();
-    g.arc(cx, cy, R * 0.66, 0, TAU);
-    g.stroke();
-
-    var core = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.42);
-    core.addColorStop(0, 'rgba(255,255,255,1)');
-    core.addColorStop(0.45, 'rgba(0,230,255,0.95)');
-    core.addColorStop(1, 'rgba(0,230,255,0)');
-    g.fillStyle = core;
-    g.beginPath();
-    g.arc(cx, cy, R * 0.42, 0, TAU);
-    g.fill();
-
-    try {
-      return c.toDataURL('image/png');
-    } catch (e) {
-      return '';
+    purgeStuckAudioState();
+    if (state.running) {
+      ensureAudioContext();
+      phase('idle');
+      if (!BRIDGE) resumeWebEngines();
     }
-  }
+  });
 
-  function setupManifest() {
-    var apple = document.getElementById('appleIcon');
-    if (apple && !apple.getAttribute('href')) {
-      var small = makeIcon(192);
-      if (small) apple.href = small;
-    }
-  }
+  window.addEventListener('pagehide', function () {
+    cancelSpeechSynthesis();
+    stopAudioElement();
+    stopWebEngines();
+    if (BRIDGE) return;
+    releaseWakeLock();
+    state.running = false;
+    state.inConversation = false;
+    phase('uninit');
+  });
 
-  /* ---------------- boot (hands-free auto-start) ---------------- */
+  window.addEventListener('pageshow', function (event) {
+    if (!event.persisted) return;
+    purgeStuckAudioState();
+    state.running = false;
+    state.inConversation = false;
+    state.started = false;
+    phase('uninit');
+  });
 
-  resize();
-  setupManifest();
+  /* ================= boot ================= */
+
+  purgeStuckAudioState();
   loadVoices();
-
   if (window.speechSynthesis) {
-    try {
-      window.speechSynthesis.onvoiceschanged = loadVoices;
-    } catch (e) { /* ignore */ }
+    try { window.speechSynthesis.onvoiceschanged = loadVoices; } catch (e) { /* ignore */ }
   }
+  phase('uninit');
 
-  requestAnimationFrame(frame);
-
-  /* Auto-start listening immediately without requiring a tap */
-  setTimeout(startStandby, 250);
+  if (BRIDGE && BRIDGE.setSessionActive) {
+    try { BRIDGE.setSessionActive(false); } catch (e) { /* ignore */ }
+  }
 
   if ('serviceWorker' in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -1683,9 +1517,9 @@
     });
 
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
-      .then(function (reg) {
-        try { reg.update(); } catch (e) { /* ignore */ }
-      })['catch'](function () { /* offline shell is optional */ });
+      .then(function (registration) {
+        try { registration.update(); } catch (e) { /* ignore */ }
+      })['catch'](function () { /* the offline shell is optional */ });
   }
 })();
 </script>
