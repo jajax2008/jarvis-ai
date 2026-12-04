@@ -69,9 +69,11 @@ public class JarvisService extends Service {
     private static final int NOTIFICATION_ID = 42;
     private static final long FULL_WAKE_TIMEOUT_MS = 12000L;
     private static final long WAKE_THROTTLE_MS = 2500L;
-    private static final long OVERLAY_FADE_IN_MS = 280L;
-    private static final long OVERLAY_FADE_OUT_MS = 250L;
+    private static final long OVERLAY_FADE_IN_MS = 300L;
+    private static final long OVERLAY_FADE_OUT_MS = 200L;
     private static final long SILENCE_TIMEOUT_MS = 14000L;
+    private static final long AUTO_DISMISS_MS = 6000L;
+    private static final float OVERLAY_ORB_DP = 264f;
     private static final long RESTART_LISTEN_MS = 320L;
 
     private static final String PREFS = "jarvis";
@@ -117,6 +119,7 @@ public class JarvisService extends Service {
     private boolean screenReceiverRegistered;
     private boolean speaking;
     private boolean dismissedForNow;
+    private int orbPhase = OrbOverlayView.PHASE_IDLE;
     private long lastWakeAt;
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -180,6 +183,8 @@ public class JarvisService extends Service {
         } else if (ACTION_UI_ACTIVE.equals(action)) {
             releaseFullWakeLock();
             dismissedForNow = false;
+            /* The shell came to the front: its own orb takes over. */
+            handoffToApp();
             if (!conversationActive) ensureKeywordListener();
         } else if (ACTION_LISTEN.equals(action)) {
             dismissedForNow = false;
@@ -271,6 +276,12 @@ public class JarvisService extends Service {
 
         if (conversationActive) return;
 
+        /* Inside the app: animate the page's own orb, never stack an overlay. */
+        if (MainActivity.isAppInForeground) {
+            startWakeInsideApp(greeting);
+            return;
+        }
+
         stopKeywordListener();
         stopCommandListener();
         dismissedForNow = false;
@@ -278,6 +289,24 @@ public class JarvisService extends Service {
 
         wakeScreen();
         showOverlay();
+
+        if (voice != null) voice.speak(greeting);
+        else handler.postDelayed(this::startCommandTurn, 300L);
+    }
+
+    /**
+     * The wake word fired while MainActivity is visible: no WindowManager view.
+     * The service keeps owning the microphone and the voice; only the drawing
+     * moves into the WebView orb, so there is exactly one orb on screen.
+     */
+    private void startWakeInsideApp(String greeting) {
+        stopKeywordListener();
+        stopCommandListener();
+        dismissedForNow = false;
+        conversationActive = true;
+
+        MainActivity.notifyNativeWake();
+        applyPhase(OrbOverlayView.PHASE_LISTENING);
 
         if (voice != null) voice.speak(greeting);
         else handler.postDelayed(this::startCommandTurn, 300L);
@@ -313,14 +342,21 @@ public class JarvisService extends Service {
 
         commandHeard = false;
         commandActive = true;
-        setOrbPhase(OrbOverlayView.PHASE_LISTENING);
+        applyPhase(OrbOverlayView.PHASE_LISTENING);
         armSilenceTimer();
+
+        /* If nothing at all is said, the orb clears itself six seconds later. */
+        if (!commandHeard) {
+            handler.removeCallbacks(autoDismissTask);
+            handler.postDelayed(autoDismissTask, AUTO_DISMISS_MS);
+        }
 
         commandListener = new SpeechListener(this, false, new SpeechListener.Callback() {
             @Override
             public void onHeard(String text, boolean partial) {
                 if (partial) {
                     commandHeard = true;
+                    handler.removeCallbacks(autoDismissTask);
                     armSilenceTimer();
                     return;
                 }
@@ -376,10 +412,20 @@ public class JarvisService extends Service {
         }
     };
 
+    /** Nothing heard after Jarvis finished speaking: clear the orb. */
+    private final Runnable autoDismissTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!conversationActive || speaking || commandHeard) return;
+            finishConversation(null);
+        }
+    };
+
     private void handleUtterance(String text) {
         handler.removeCallbacks(silenceTask);
+        handler.removeCallbacks(autoDismissTask);
         stopCommandListener();
-        setOrbPhase(OrbOverlayView.PHASE_THINKING);
+        applyPhase(OrbOverlayView.PHASE_THINKING);
 
         remember("user", text);
         requestAnswer(text, null, false);
@@ -422,7 +468,7 @@ public class JarvisService extends Service {
                 }
 
                 remember("assistant", reply);
-                setOrbPhase(OrbOverlayView.PHASE_SPEAKING);
+                applyPhase(OrbOverlayView.PHASE_SPEAKING);
                 if (voice != null) {
                     voice.speak(reply);
                 } else {
@@ -434,7 +480,7 @@ public class JarvisService extends Service {
             public void onError(String detail) {
                 Log.w(TAG, "chat failed: " + detail);
                 if (!conversationActive) return;
-                setOrbPhase(OrbOverlayView.PHASE_SPEAKING);
+                applyPhase(OrbOverlayView.PHASE_SPEAKING);
                 if (voice != null) {
                     voice.speak("I could not reach my core, Sir.");
                 } else {
@@ -458,12 +504,14 @@ public class JarvisService extends Service {
 
     private void finishConversation(String goodbye) {
         handler.removeCallbacks(silenceTask);
+        handler.removeCallbacks(autoDismissTask);
         stopCommandListener();
         conversationActive = false;
         dismissedForNow = true;
 
         if (voice != null) voice.stop();
         hideOverlay();
+        MainActivity.notifyNativeState("idle");
         releaseFullWakeLock();
 
         handler.postDelayed(this::ensureKeywordListener, goodbye == null ? 0L : 400L);
@@ -471,6 +519,11 @@ public class JarvisService extends Service {
 
     /* ================= overlay ================= */
 
+    /**
+     * The floating orb: a small, centered, non-modal window that never swallows
+     * the screen underneath. Touches that miss the orb arrive as
+     * {@code ACTION_OUTSIDE} and dismiss it immediately.
+     */
     private void showOverlay() {
         if (overlayRoot != null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -483,37 +536,44 @@ public class JarvisService extends Service {
             FrameLayout root = new FrameLayout(this);
             root.setBackgroundColor(Color.TRANSPARENT);
             root.setAlpha(0f);
+            root.setScaleX(0.85f);
+            root.setScaleY(0.85f);
+            root.setClipChildren(false);
 
             OrbOverlayView orb = new OrbOverlayView(this);
-            FrameLayout.LayoutParams orbParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
+            int size = Math.round(OVERLAY_ORB_DP * getResources().getDisplayMetrics().density);
+            FrameLayout.LayoutParams orbParams =
+                    new FrameLayout.LayoutParams(size, size);
             orbParams.gravity = Gravity.CENTER;
             root.addView(orb, orbParams);
 
-            root.setOnTouchListener(new View.OnTouchListener() {
+            final View.OnTouchListener dismissTouch = new View.OnTouchListener() {
                 @Override
                 public boolean onTouch(View view, MotionEvent event) {
-                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    int action = event.getActionMasked();
+                    /* any touch on the orb, or anywhere else while it is up */
+                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_OUTSIDE) {
                         dismissByTouch();
-                        return true;
                     }
                     return true;
                 }
-            });
+            };
+            root.setOnTouchListener(dismissTouch);
+            orb.setOnTouchListener(dismissTouch);
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                     overlayType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                             | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                     PixelFormat.TRANSLUCENT);
-            params.gravity = Gravity.TOP | Gravity.START;
+            params.gravity = Gravity.CENTER;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 params.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -522,7 +582,13 @@ public class JarvisService extends Service {
             windowManager.addView(root, params);
             overlayRoot = root;
 
-            root.animate().alpha(1f).setDuration(OVERLAY_FADE_IN_MS).start();
+            /* 300 ms fade-in with a subtle 0.85 -> 1.0 scale-up. */
+            root.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(OVERLAY_FADE_IN_MS)
+                    .start();
             setOrbPhase(OrbOverlayView.PHASE_LISTENING);
         } catch (Throwable error) {
             Log.w(TAG, "overlay unavailable, falling back to the shell", error);
@@ -536,6 +602,37 @@ public class JarvisService extends Service {
             return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         }
         return WindowManager.LayoutParams.TYPE_PHONE;
+    }
+
+    /** Route a phase to whichever orb is on screen: the overlay or the page. */
+    private void applyPhase(int phase) {
+        orbPhase = phase;
+        if (overlayRoot != null) {
+            setOrbPhase(phase);
+        } else {
+            MainActivity.notifyNativeState(phaseName(phase));
+        }
+    }
+
+    private static String phaseName(int phase) {
+        switch (phase) {
+            case OrbOverlayView.PHASE_LISTENING:
+                return "listening";
+            case OrbOverlayView.PHASE_THINKING:
+                return "thinking";
+            case OrbOverlayView.PHASE_SPEAKING:
+                return "speaking";
+            default:
+                return "idle";
+        }
+    }
+
+    /** The shell came to the front: drop the floating copy, keep the turn. */
+    private void handoffToApp() {
+        if (overlayRoot == null) return;
+        hideOverlay();
+        MainActivity.notifyNativeWake();
+        MainActivity.notifyNativeState(phaseName(orbPhase));
     }
 
     private void setOrbPhase(int phase) {
@@ -553,6 +650,7 @@ public class JarvisService extends Service {
         if (overlayRoot == null) return;
 
         handler.removeCallbacks(silenceTask);
+        handler.removeCallbacks(autoDismissTask);
         stopCommandListener();
         conversationActive = false;
         dismissedForNow = true;
@@ -560,6 +658,7 @@ public class JarvisService extends Service {
         if (voice != null) voice.stop();
         releaseFullWakeLock();
         hideOverlay();
+        MainActivity.notifyNativeState("idle");
 
         handler.postDelayed(this::ensureKeywordListener, OVERLAY_FADE_OUT_MS + 40L);
     }
@@ -591,11 +690,13 @@ public class JarvisService extends Service {
 
     private void dismissConversation() {
         handler.removeCallbacks(silenceTask);
+        handler.removeCallbacks(autoDismissTask);
         stopCommandListener();
         conversationActive = false;
         dismissedForNow = false;
         if (voice != null) voice.stop();
         hideOverlay();
+        MainActivity.notifyNativeState("idle");
         releaseFullWakeLock();
     }
 

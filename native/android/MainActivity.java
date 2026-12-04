@@ -41,6 +41,40 @@ import java.util.List;
  */
 public class MainActivity extends BridgeActivity {
 
+    /**
+     * True while the shell is on screen. The service reads this before deciding
+     * whether to attach the floating overlay: inside the app the page's own orb
+     * animates instead, so the user never sees two orbs stacked.
+     */
+    public static volatile boolean isAppInForeground = false;
+
+    private static volatile java.lang.ref.WeakReference<MainActivity> live =
+            new java.lang.ref.WeakReference<>(null);
+
+    /** Wake the WebView orb instead of putting a second orb on top of it. */
+    public static void notifyNativeWake() {
+        final MainActivity activity = live.get();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                activity.js("window.onJarvisNativeWake && window.onJarvisNativeWake()");
+            }
+        });
+    }
+
+    /** Mirror the service's phase on the page orb: idle, listening, thinking, speaking. */
+    public static void notifyNativeState(final String phase) {
+        final MainActivity activity = live.get();
+        if (activity == null || phase == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                activity.js("window.onJarvisNativeState && window.onJarvisNativeState('" + phase + "')");
+            }
+        });
+    }
+
     private static final String TAG = "JarvisActivity";
     private static final int REQUEST_PERMISSIONS = 4711;
     private static final int REQUEST_OVERLAY = 4712;
@@ -51,6 +85,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        live = new java.lang.ref.WeakReference<>(this);
 
         enableImmersiveMode();
         installWebChromeClient();
@@ -64,6 +99,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        isAppInForeground = true;
         enableImmersiveMode();
         startJarvisService();
         JarvisService.send(this, JarvisService.ACTION_UI_ACTIVE);
@@ -72,8 +108,17 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        isAppInForeground = false;
         js("window.jarvis && window.jarvis.onAppPause && window.jarvis.onAppPause()");
         super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        isAppInForeground = false;
+        MainActivity activity = live.get();
+        if (activity == this) live = new java.lang.ref.WeakReference<>(null);
+        super.onDestroy();
     }
 
     @Override

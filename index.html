@@ -43,14 +43,21 @@
     height:min(70vmin,420px);
     display:flex;align-items:center;justify-content:center;
     transition:opacity .6s ease, transform .6s ease;
+    animation:orbIn .3s ease-out both;
+    will-change:transform,opacity;
   }
 
   .halo{
     position:absolute;inset:-32%;border-radius:50%;
-    background:radial-gradient(circle,
-      rgba(var(--accent-rgb),.20) 0%,
-      rgba(var(--accent-rgb),.06) 42%,
-      rgba(var(--accent-rgb),0) 70%);
+    background:
+      radial-gradient(circle,
+        rgba(0,149,255,.22) 0%,
+        rgba(0,149,255,.07) 42%,
+        rgba(0,149,255,0) 70%),
+      radial-gradient(circle,
+        rgba(0,43,89,.55) 0%,
+        rgba(0,43,89,.24) 52%,
+        rgba(0,43,89,0) 78%);
     animation:haloBreathe 6s ease-in-out infinite;
     transition:background .6s ease;
     pointer-events:none;
@@ -103,12 +110,14 @@
     position:absolute;width:36%;height:36%;border-radius:50%;
     background:radial-gradient(circle at 50% 45%,
       #ffffff 0%,
-      rgba(var(--accent-rgb),.95) 32%,
-      rgba(var(--accent-rgb),.32) 62%,
-      rgba(var(--accent-rgb),0) 78%);
+      #7ce8ff 26%,
+      rgba(0,149,255,.72) 52%,
+      rgba(0,149,255,.22) 68%,
+      rgba(0,43,89,0) 82%);
     box-shadow:
-      0 0 40px 6px rgba(var(--accent-rgb),.45),
-      0 0 90px 18px rgba(var(--accent-rgb),.16);
+      0 0 40px 8px rgba(0,149,255,.50),
+      0 0 100px 22px rgba(0,43,89,.45),
+      0 0 160px 40px rgba(0,149,255,.14);
     animation:corePulse 3.6s ease-in-out infinite;
     transition:box-shadow .6s ease, background .6s ease;
     pointer-events:none;
@@ -137,7 +146,10 @@
 
   /* listening: rings tighten, core pulses with the voice */
   body[data-state="listening"]{--accent:#00e6ff;--accent-rgb:0,230,255}
-  body[data-state="listening"] .orb{opacity:1;transform:scale(1.03)}
+  body[data-state="listening"] .orb{
+    opacity:1;transform:scale(1.03);
+    animation:orbIn .3s ease-out both, listenBreathe 2.6s ease-in-out .3s infinite;
+  }
   body[data-state="listening"] .ring-a{animation-duration:5s;border-width:3px}
   body[data-state="listening"] .ring-b{animation-duration:8s;border-color:rgba(var(--accent-rgb),.5)}
   body[data-state="listening"] .ring-c{animation-duration:4s}
@@ -161,7 +173,10 @@
 
   /* speaking: gold ripples, bright core */
   body[data-state="speaking"]{--accent:#ffc340;--accent-rgb:255,195,64}
-  body[data-state="speaking"] .orb{opacity:1}
+  body[data-state="speaking"] .orb{
+    opacity:1;
+    animation:orbIn .3s ease-out both, speakPulse 1.5s ease-in-out .3s infinite;
+  }
   body[data-state="speaking"] .ring-a{animation-duration:7s}
   body[data-state="speaking"] .ring-b{animation-duration:12s}
   body[data-state="speaking"] .core{
@@ -188,6 +203,19 @@
   }
   @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
   @keyframes spinBack{from{transform:rotate(360deg)}to{transform:rotate(0deg)}}
+  @keyframes orbIn{
+    from{opacity:0;transform:scale(.85)}
+    to{opacity:1;transform:scale(1)}
+  }
+  @keyframes listenBreathe{
+    0%,100%{transform:scale(1.0)}
+    50%{transform:scale(1.045)}
+  }
+  @keyframes speakPulse{
+    0%,100%{transform:scale(1.0)}
+    30%{transform:scale(1.055)}
+    65%{transform:scale(.985)}
+  }
   @keyframes ripple{
     0%{transform:scale(.62);opacity:0}
     18%{opacity:.55}
@@ -776,6 +804,28 @@
   }
 
   /* ================= native bridge ================= */
+
+  /* Called by MainActivity when the service hears the wake word inside the
+     app: the page orb animates, no floating overlay is attached. */
+  window.onJarvisNativeWake = function () {
+    state.running = true;
+    state.inConversation = true;
+    state.speaking = false;
+    state.busy = false;
+    phase('listening');
+    playChime();
+    vibrate([20, 40, 20]);
+  };
+
+  /* Mirrors the service's phase so the page orb pulses while it talks. */
+  window.onJarvisNativeState = function (name) {
+    if (['uninit', 'idle', 'listening', 'thinking', 'speaking'].indexOf(name) < 0) return;
+    state.running = true;
+    state.speaking = name === 'speaking';
+    state.inConversation = name !== 'idle' && name !== 'uninit';
+    state.busy = name === 'thinking';
+    phase(name);
+  };
 
   window.jarvis = {
     onAppResume: function () {

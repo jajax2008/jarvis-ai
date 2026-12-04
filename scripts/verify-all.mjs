@@ -229,7 +229,10 @@ check('service draws the orb in a WindowManager overlay', () => {
   ]) {
     if (!service.includes(token)) throw new Error('service missing ' + token);
   }
-  if (!/OVERLAY_FADE_OUT_MS\s*=\s*250L/.test(service)) throw new Error('fade is not 250ms');
+  if (!/OVERLAY_FADE_OUT_MS\s*=\s*200L/.test(service)) throw new Error('fade is not 200ms');
+  for (const token of ['FLAG_NOT_TOUCH_MODAL', 'FLAG_WATCH_OUTSIDE_TOUCH', 'ACTION_OUTSIDE', 'AUTO_DISMISS_MS', 'isAppInForeground']) {
+    if (!service.includes(token)) throw new Error('service missing ' + token);
+  }
   if (service.includes('launchActivity()') && /onWakeDetected[\s\S]{0,400}launchActivity/.test(service)) {
     throw new Error('wake still launches the activity');
   }
