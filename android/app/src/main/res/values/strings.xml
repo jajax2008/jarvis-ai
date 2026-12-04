@@ -4,4 +4,7 @@
     <string name="title_activity_main">J.A.R.V.I.S.</string>
     <string name="package_name">com.jarvis.assistant</string>
     <string name="custom_url_scheme">com.jarvis.assistant</string>
+    <string name="accessibility_service_label">J.A.R.V.I.S. control</string>
+    <string name="accessibility_service_summary">Lets J.A.R.V.I.S. open apps, tap, scroll, type and read the screen</string>
+    <string name="accessibility_service_description">J.A.R.V.I.S. uses accessibility to carry out the actions you ask for by voice: open an app, tap a visible button, scroll, type into a field or read the screen aloud.</string>
 </resources>

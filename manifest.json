@@ -1,7 +1,7 @@
 {
   "name": "J.A.R.V.I.S.",
   "short_name": "JARVIS",
-  "description": "Snap to wake. Tony Stark style AI assistant.",
+  "description": "Say Jarvis. Tony Stark style AI assistant.",
   "id": "./",
   "start_url": "/",
   "scope": "/",

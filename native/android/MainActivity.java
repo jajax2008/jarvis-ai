@@ -1,17 +1,13 @@
 package com.jarvis.assistant;
 
 import android.Manifest;
-import android.app.KeyguardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.Settings;
-import android.speech.tts.TextToSpeech;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -20,10 +16,10 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
-import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
@@ -31,39 +27,26 @@ import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
-import org.json.JSONObject;
-
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * J.A.R.V.I.S. Android shell.
+ * J.A.R.V.I.S. setup shell.
  *
- * <p>Responsibilities:</p>
- * <ul>
- *   <li>true immersive fullscreen (no status or navigation bar);</li>
- *   <li>auto-granting the WebView's capture requests so the microphone is never
- *       silently blocked on a later launch;</li>
- *   <li>the {@code JarvisBridge} JavaScript interface that lets the page dismiss
- *       itself, start a command turn and borrow the native voice;</li>
- *   <li>bringing the activity over the lock screen when
- *       {@link JarvisService} hears "Jarvis" or a double snap.</li>
- * </ul>
+ * <p>The app window is only the onboarding surface: a black, text-free orb that
+ * the user taps once to grant the permissions and start the standby service.
+ * Every conversation after that happens in the floating overlay owned by
+ * {@link JarvisService}, so the activity is never launched or resumed just
+ * because the wake word was heard inside another app.</p>
  */
-public class MainActivity extends BridgeActivity implements JarvisService.Deliverer {
+public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "JarvisActivity";
-
     private static final int REQUEST_PERMISSIONS = 4711;
     private static final int REQUEST_OVERLAY = 4712;
     private static final String PREFS = "jarvis";
     private static final String PREF_OVERLAY_ASKED = "overlay_asked";
-
-    private final Handler handler = new Handler(Looper.getMainLooper());
-
-    private TextToSpeech tts;
-    private boolean ttsReady;
+    private static final String PREF_ACCESSIBILITY_ASKED = "accessibility_asked";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -72,48 +55,25 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
         enableImmersiveMode();
         installWebChromeClient();
         installJavascriptBridge();
-        initTextToSpeech();
         requestRuntimePermissions();
-        requestOverlayPermissionOnce();
-
+        requestOverlayPermission();
+        promptForAccessibility();
         startJarvisService();
-        handleWakeIntent(getIntent());
     }
 
     @Override
     public void onResume() {
         super.onResume();
         enableImmersiveMode();
-
-        JarvisService.setDeliverer(this);
-        JarvisService.send(this, JarvisService.ACTION_UI_ACTIVE);
         startJarvisService();
-
+        JarvisService.send(this, JarvisService.ACTION_UI_ACTIVE);
         js("window.jarvis && window.jarvis.onAppResume && window.jarvis.onAppResume()");
     }
 
     @Override
     public void onPause() {
         js("window.jarvis && window.jarvis.onAppPause && window.jarvis.onAppPause()");
-        JarvisService.clearDeliverer(this);
-        JarvisService.send(this, JarvisService.ACTION_UI_IDLE);
         super.onPause();
-    }
-
-    @Override
-    public void onDestroy() {
-        JarvisService.clearDeliverer(this);
-        if (tts != null) {
-            try {
-                tts.stop();
-                tts.shutdown();
-            } catch (Throwable ignored) {
-                /* engine already gone */
-            }
-            tts = null;
-            ttsReady = false;
-        }
-        super.onDestroy();
     }
 
     @Override
@@ -123,18 +83,9 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
     }
 
     @Override
-    public void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleWakeIntent(intent);
-    }
-
-    @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_PERMISSIONS) {
-            startJarvisService();
-        }
+        if (requestCode == REQUEST_PERMISSIONS) startJarvisService();
     }
 
     /* ---------------- immersive fullscreen ---------------- */
@@ -201,24 +152,16 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
 
     private void requestRuntimePermissions() {
         List<String> missing = new ArrayList<>();
-        if (!isGranted(Manifest.permission.RECORD_AUDIO)) {
-            missing.add(Manifest.permission.RECORD_AUDIO);
-        }
-        if (!isGranted(Manifest.permission.CAMERA)) {
-            missing.add(Manifest.permission.CAMERA);
-        }
+        if (!isGranted(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && !isGranted(Manifest.permission.POST_NOTIFICATIONS)) {
             missing.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         if (missing.isEmpty()) return;
-        ActivityCompat.requestPermissions(
-                this,
-                missing.toArray(new String[0]),
-                REQUEST_PERMISSIONS);
+        ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQUEST_PERMISSIONS);
     }
 
-    private void requestOverlayPermissionOnce() {
+    private void requestOverlayPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         if (Settings.canDrawOverlays(this)) return;
 
@@ -227,121 +170,37 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
         prefs.edit().putBoolean(PREF_OVERLAY_ASKED, true).apply();
 
         try {
-            Intent intent = new Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName()));
-            startActivityForResult(intent, REQUEST_OVERLAY);
+            startActivityForResult(
+                    new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName())),
+                    REQUEST_OVERLAY);
         } catch (Throwable error) {
             Log.w(TAG, "overlay settings unavailable", error);
         }
     }
 
+    /** Offer the accessibility switch once; the orb cannot control apps without it. */
+    private void promptForAccessibility() {
+        if (JarvisAccessibilityService.isEnabled(this)) return;
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(PREF_ACCESSIBILITY_ASKED, false)) return;
+        prefs.edit().putBoolean(PREF_ACCESSIBILITY_ASKED, true).apply();
+
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("Hands-free control")
+                    .setMessage("Allow J.A.R.V.I.S. accessibility so it can open apps, tap, scroll, type and read the screen for you.")
+                    .setPositiveButton("Enable", (dialog, which) -> JarvisAccessibilityService.openSettings(this))
+                    .setNegativeButton("Later", null)
+                    .show();
+        } catch (Throwable error) {
+            Log.w(TAG, "accessibility prompt failed", error);
+        }
+    }
+
     private void startJarvisService() {
-        if (!isGranted(Manifest.permission.RECORD_AUDIO)) return;
         JarvisService.send(this, JarvisService.ACTION_START);
-    }
-
-    /* ---------------- native voice ---------------- */
-
-    private void initTextToSpeech() {
-        try {
-            tts = new TextToSpeech(getApplicationContext(), new TextToSpeech.OnInitListener() {
-                @Override
-                public void onInit(int status) {
-                    if (status != TextToSpeech.SUCCESS || tts == null) return;
-                    try {
-                        tts.setLanguage(Locale.UK);
-                        tts.setPitch(0.82f);
-                        tts.setSpeechRate(0.98f);
-                        ttsReady = true;
-                    } catch (Throwable error) {
-                        Log.w(TAG, "voice setup failed", error);
-                    }
-                }
-            });
-        } catch (Throwable error) {
-            Log.w(TAG, "text to speech unavailable", error);
-        }
-    }
-
-    private void speakNative(String text) {
-        if (text == null || text.length() == 0 || tts == null || !ttsReady) return;
-        try {
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis");
-        } catch (Throwable error) {
-            Log.w(TAG, "speak failed", error);
-        }
-    }
-
-    /* ---------------- wake from the service ---------------- */
-
-    private void handleWakeIntent(Intent intent) {
-        if (intent == null) return;
-        boolean wake = intent.getBooleanExtra(JarvisService.EXTRA_WAKE, false);
-        intent.removeExtra(JarvisService.EXTRA_WAKE);
-        if (!wake) return;
-
-        showOverLockScreen();
-        dispatchWake(0);
-    }
-
-    private void showOverLockScreen() {
-        Window window = getWindow();
-        if (window != null) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
-        } else {
-            window.addFlags(
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                            | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                            | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-            if (keyguard != null) {
-                try {
-                    keyguard.requestDismissKeyguard(this, null);
-                } catch (Throwable error) {
-                    Log.w(TAG, "keyguard dismiss refused", error);
-                }
-            }
-        }
-    }
-
-    /** Poll until the page has installed {@code window.jarvis}, then wake it. */
-    private void dispatchWake(final int attempt) {
-        final WebView web = webView();
-        if (web == null) return;
-
-        web.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    web.evaluateJavascript(
-                            "(function(){return (window.jarvis && window.jarvis.onNativeWake) ? '1' : '0';})()",
-                            new ValueCallback<String>() {
-                                @Override
-                                public void onReceiveValue(String value) {
-                                    if (value != null && value.indexOf('1') >= 0) {
-                                        js("window.jarvis && window.jarvis.onNativeWake && window.jarvis.onNativeWake()");
-                                    } else if (attempt < 60) {
-                                        handler.postDelayed(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                dispatchWake(attempt + 1);
-                                            }
-                                        }, 250L);
-                                    }
-                                }
-                            });
-                } catch (Throwable error) {
-                    Log.w(TAG, "wake dispatch failed", error);
-                }
-            }
-        });
     }
 
     /* ---------------- bridge plumbing ---------------- */
@@ -369,95 +228,59 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
         });
     }
 
-    private String quote(String value) {
-        return JSONObject.quote(value == null ? "" : value);
-    }
-
-    /* ---------------- JarvisService.Deliverer ---------------- */
-
-    @Override
-    public void onWakeDetected() {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                showOverLockScreen();
-                enableImmersiveMode();
-                dispatchWake(0);
-            }
-        });
-    }
-
-    @Override
-    public void onCommandText(final String text) {
-        js("window.jarvis && window.jarvis.onCommandResult && window.jarvis.onCommandResult(" + quote(text) + ")");
-    }
-
-    @Override
-    public void onCommandError(final String code) {
-        js("window.jarvis && window.jarvis.onCommandError && window.jarvis.onCommandError(" + quote(code) + ")");
-    }
-
     /* ---------------- JavaScript bridge ---------------- */
 
-    /** Everything the page is allowed to ask the native shell to do. */
+    /** Everything the setup page is allowed to ask the native shell to do. */
     public class JarvisBridge {
 
         @JavascriptInterface
-        public void setSessionActive(final boolean active) {
-            JarvisService.send(MainActivity.this,
-                    active ? JarvisService.ACTION_SESSION_START : JarvisService.ACTION_SESSION_END);
+        public void start() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    startJarvisService();
+                }
+            });
         }
 
         @JavascriptInterface
-        public void startCommand() {
-            JarvisService.send(MainActivity.this, JarvisService.ACTION_COMMAND_START);
+        public void listen() {
+            JarvisService.send(MainActivity.this, JarvisService.ACTION_LISTEN);
         }
 
-        @JavascriptInterface
-        public void stopCommand() {
-            JarvisService.send(MainActivity.this, JarvisService.ACTION_COMMAND_STOP);
-        }
-
-        /** Second tap: kill the awake overlay and hand the microphone back. */
         @JavascriptInterface
         public void dismiss() {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    JarvisService.send(MainActivity.this, JarvisService.ACTION_SESSION_END);
-                    JarvisService.send(MainActivity.this, JarvisService.ACTION_UI_IDLE);
-                    Window window = getWindow();
-                    if (window != null) {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    }
-                    moveTaskToBack(true);
-                }
-            });
+            JarvisService.send(MainActivity.this, JarvisService.ACTION_DISMISS);
         }
 
         @JavascriptInterface
-        public void startService() {
-            startJarvisService();
-        }
-
-        @JavascriptInterface
-        public void speakNative(final String text) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    MainActivity.this.speakNative(text);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void stopNativeSpeech() {
-            if (tts == null) return;
+        public boolean hasOverlayPermission() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
             try {
-                tts.stop();
-            } catch (Throwable ignored) {
-                /* engine busy */
+                return Settings.canDrawOverlays(MainActivity.this);
+            } catch (Throwable error) {
+                return false;
             }
+        }
+
+        @JavascriptInterface
+        public void requestOverlayPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    requestOverlayPermission();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isAccessibilityEnabled() {
+            return JarvisAccessibilityService.isEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void openAccessibilitySettings() {
+            JarvisAccessibilityService.openSettings(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -478,30 +301,14 @@ public class MainActivity extends BridgeActivity implements JarvisService.Delive
         }
 
         @JavascriptInterface
-        public boolean hasOverlayPermission() {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
-            try {
-                return Settings.canDrawOverlays(MainActivity.this);
-            } catch (Throwable error) {
-                return false;
-            }
-        }
-
-        @JavascriptInterface
-        public void requestOverlayPermission() {
+        public void keepAwake(final boolean awake) {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-                    try {
-                        startActivityForResult(
-                                new Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:" + getPackageName())),
-                                REQUEST_OVERLAY);
-                    } catch (Throwable error) {
-                        Log.w(TAG, "overlay settings unavailable", error);
-                    }
+                    Window window = getWindow();
+                    if (window == null) return;
+                    if (awake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 }
             });
         }

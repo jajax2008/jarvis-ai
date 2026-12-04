@@ -121,7 +121,7 @@
   }
   .ripple-b{animation-delay:.9s}
 
-  /* ---------- uninitialised: a hint of light, waiting for the first tap ---------- */
+  /* uninitialised: a hint of light, waiting for the first tap */
   body[data-state="uninit"]{--accent:#00e6ff;--accent-rgb:0,230,255}
   body[data-state="uninit"] .orb{opacity:.48}
   body[data-state="uninit"] .core{animation-duration:5.5s;filter:saturate(.75)}
@@ -130,12 +130,12 @@
   body[data-state="uninit"] .spokes,
   body[data-state="uninit"] .halo{opacity:.35}
 
-  /* ---------- idle: breathing standby ---------- */
+  /* idle: breathing standby */
   body[data-state="idle"]{--accent:#00e6ff;--accent-rgb:0,230,255}
   body[data-state="idle"] .orb{opacity:.92}
   body[data-state="idle"] .core{animation-duration:3.6s}
 
-  /* ---------- listening: rings tighten, core pulses with the voice ---------- */
+  /* listening: rings tighten, core pulses with the voice */
   body[data-state="listening"]{--accent:#00e6ff;--accent-rgb:0,230,255}
   body[data-state="listening"] .orb{opacity:1;transform:scale(1.03)}
   body[data-state="listening"] .ring-a{animation-duration:5s;border-width:3px}
@@ -150,7 +150,7 @@
   body[data-state="listening"] .ripple{animation:ripple 2.4s ease-out infinite}
   body[data-state="listening"] .ripple-b{animation-delay:1.2s}
 
-  /* ---------- thinking: gold, fast counter-rotation ---------- */
+  /* thinking: gold, fast counter-rotation */
   body[data-state="thinking"]{--accent:#ffc340;--accent-rgb:255,195,64}
   body[data-state="thinking"] .orb{opacity:1}
   body[data-state="thinking"] .ring-a{animation-duration:2s}
@@ -159,7 +159,7 @@
   body[data-state="thinking"] .spokes{animation-duration:3s}
   body[data-state="thinking"] .core{animation:coreFlicker .7s ease-in-out infinite}
 
-  /* ---------- speaking: gold ripples, bright core ---------- */
+  /* speaking: gold ripples, bright core */
   body[data-state="speaking"]{--accent:#ffc340;--accent-rgb:255,195,64}
   body[data-state="speaking"] .orb{opacity:1}
   body[data-state="speaking"] .ring-a{animation-duration:7s}
@@ -222,22 +222,25 @@
   /* ------------------------------------------------------------------ *
    *  J.A.R.V.I.S. shell — no text, one orb, five states.
    *
-   *  Native (Capacitor / Android):
-   *    the JarvisService owns the microphone for the wake word and the
-   *    double snap; the page only speaks, thinks and asks the service for
-   *    a command turn through window.JarvisBridge.
+   *  In the APK this page is the setup surface: one tap grants the native
+   *  permissions and starts JarvisService, which owns the microphone, the
+   *  floating orb overlay and the sentence queue from then on. No activity
+   *  is ever launched by the wake word.
    *
-   *  Browser (PWA):
-   *    the page runs its own "Jarvis" keyword loop and snap detector.
+   *  In a browser the page is a complete assistant: it runs the "Jarvis"
+   *  wake word itself, keeps 20 turns of history in localStorage and plays
+   *  the Worker voice sentence by sentence.
    *
-   *  Worker contract (unchanged):
-   *    POST /chat  { message, history } -> { reply, model }
-   *    POST /tts   { text }             -> audio/mpeg
+   *  Worker contract:
+   *    POST /chat { message, history, observations } -> { reply, model, actions }
+   *    POST /tts  { text }                           -> audio/mpeg
    * ------------------------------------------------------------------ */
 
   var WORKER_URL = 'https://jarvis-brain.jasper-esclamado02.workers.dev';
-  var COMMAND_SILENCE_MS = 12000;
   var RESTART_MS = 250;
+  var SILENCE_MS = 12000;
+  var MAX_HISTORY_TURNS = 20;
+  var HISTORY_KEY = 'jarvis.history.v1';
   var BRIDGE = window.JarvisBridge || null;
 
   var BODY = document.body;
@@ -247,42 +250,27 @@
   var state = {
     phase: 'uninit',
     running: false,
-    started: false,
     inConversation: false,
-    waking: false,
     speaking: false,
     busy: false,
     listening: false,
 
     ctx: null,
     voices: [],
-    voiceAudio: null,
-    speakingUrl: '',
+    audio: null,
+    audioUrl: '',
+    audioQueue: [],
+    playing: false,
 
     silenceTimer: 0,
     restartTimer: 0,
     wakeLock: null,
-
     history: [],
-    timerId: 0,
-    torchStream: null,
 
-    /* browser-only wake engines */
     keywordRec: null,
     keywordTimer: 0,
     keywordPaused: true,
-
-    snapStream: null,
-    snapSource: null,
-    snapAnalyser: null,
-    snapFreq: null,
-    snapTimer: 0,
-    snapStarting: false,
-    snapFloor: 6,
-    snapCand: null,
-    snapLast: 0,
-    snapSampleRate: 48000,
-    snapBinHz: 187.5
+    commandRec: null
   };
 
   function clamp(value, min, max) {
@@ -306,114 +294,28 @@
     try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* ignore */ }
   }
 
-  /* ================= stuck audio / mic state ================= */
+  /* ================= long-term conversation memory ================= */
 
-  var STUCK_KEYS = [
-    'jarvis', 'jarvis.mic', 'jarvis.listening', 'jarvis.session', 'jarvis.speaking',
-    'jarvis.running', 'jarvis.inConversation', 'jarvis.wake', 'jarvis.tapped', 'jarvis.granted'
-  ];
-
-  function purgeStore(store) {
-    if (!store) return;
+  function loadHistory() {
     try {
-      for (var i = 0; i < STUCK_KEYS.length; i++) store.removeItem(STUCK_KEYS[i]);
-      var doomed = [];
-      for (var j = 0; j < store.length; j++) {
-        var key = store.key(j);
-        if (key && key.indexOf('jarvis') === 0) doomed.push(key);
-      }
-      for (var k = 0; k < doomed.length; k++) store.removeItem(doomed[k]);
-    } catch (e) { /* private mode / quota */ }
-  }
-
-  function stopAudioElement() {
-    var audio = state.voiceAudio;
-    if (audio) {
-      audio.onplay = null;
-      audio.onended = null;
-      audio.onerror = null;
-      try { audio.pause(); } catch (e) { /* ignore */ }
-      try { audio.removeAttribute('src'); audio.load(); } catch (e) { /* ignore */ }
-    }
-    if (state.speakingUrl) {
-      try { URL.revokeObjectURL(state.speakingUrl); } catch (e) { /* ignore */ }
-      state.speakingUrl = '';
+      var raw = localStorage.getItem(HISTORY_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      state.history = Array.isArray(parsed) ? parsed.slice(-MAX_HISTORY_TURNS * 2) : [];
+    } catch (e) {
+      state.history = [];
     }
   }
 
-  function cancelSpeechSynthesis() {
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
-  }
-
-  function stopKeyboard() {
-    clearTimeout(state.keywordTimer);
-    state.keywordTimer = 0;
-    var rec = state.keywordRec;
-    state.keywordRec = null;
-    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
-  }
-
-  function stopCommandRecognition() {
-    clearTimeout(state.restartTimer);
-    state.restartTimer = 0;
-    var rec = state.commandRec;
-    state.commandRec = null;
-    state.listening = false;
-    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
-  }
-
-  function stopSnapStream() {
-    clearInterval(state.snapTimer);
-    state.snapTimer = 0;
-    state.snapCand = null;
-    state.snapStarting = false;
-
-    if (state.snapSource) {
-      try { state.snapSource.disconnect(); } catch (e) { /* ignore */ }
-      state.snapSource = null;
+  function remember(role, content) {
+    if (!content) return;
+    state.history.push({ role: role, content: String(content).slice(0, 2000) });
+    if (state.history.length > MAX_HISTORY_TURNS * 2) {
+      state.history = state.history.slice(-MAX_HISTORY_TURNS * 2);
     }
-    if (state.snapStream) {
-      try {
-        state.snapStream.getTracks().forEach(function (track) {
-          track.onmute = null;
-          track.onended = null;
-          track.stop();
-        });
-      } catch (e) { /* ignore */ }
-      state.snapStream = null;
-    }
-    state.snapAnalyser = null;
-    state.snapFreq = null;
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history)); } catch (e) { /* quota */ }
   }
 
-  function stopWebEngines() {
-    stopKeyboard();
-    stopCommandRecognition();
-    stopSnapStream();
-  }
-
-  /**
-   * Every launch and every resume starts from a clean audio slate:
-   * stale flags are wiped, recognisers aborted, floating Audio objects stopped.
-   */
-  function purgeStuckAudioState() {
-    purgeStore(window.localStorage);
-    purgeStore(window.sessionStorage);
-
-    stopAudioElement();
-    cancelSpeechSynthesis();
-    stopWebEngines();
-    if (BRIDGE && BRIDGE.stopNativeSpeech) {
-      try { BRIDGE.stopNativeSpeech(); } catch (e) { /* ignore */ }
-    }
-
-    state.speaking = false;
-    state.waking = false;
-    state.listening = false;
-    state.busy = false;
-  }
-
-  /* ================= audio context & chime ================= */
+  /* ================= audio ================= */
 
   function ensureAudioContext() {
     if (state.ctx) {
@@ -435,13 +337,30 @@
     return state.ctx;
   }
 
-  function unlockMediaElements() {
+  function unlockAudio() {
     try {
-      if (!state.voiceAudio) state.voiceAudio = new Audio();
-      state.voiceAudio.src = SILENT_WAV;
-      var played = state.voiceAudio.play();
+      if (!state.audio) state.audio = new Audio();
+      state.audio.src = SILENT_WAV;
+      var played = state.audio.play();
       if (played && played['catch']) played['catch'](function () { /* ignore */ });
     } catch (e) { /* ignore */ }
+  }
+
+  function stopAudio() {
+    state.audioQueue.length = 0;
+    state.playing = false;
+    var audio = state.audio;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      try { audio.pause(); } catch (e) { /* ignore */ }
+      try { audio.removeAttribute('src'); audio.load(); } catch (e) { /* ignore */ }
+    }
+    if (state.audioUrl) {
+      try { URL.revokeObjectURL(state.audioUrl); } catch (e) { /* ignore */ }
+      state.audioUrl = '';
+    }
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
   }
 
   function playChime() {
@@ -450,65 +369,30 @@
     try {
       if (ac.state === 'suspended' && ac.resume) ac.resume();
       var t0 = ac.currentTime + 0.01;
-
       var master = ac.createGain();
       master.gain.setValueAtTime(0.0001, t0);
-      master.gain.linearRampToValueAtTime(0.4, t0 + 0.03);
-      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 2.0);
+      master.gain.linearRampToValueAtTime(0.32, t0 + 0.03);
+      master.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.6);
       master.connect(ac.destination);
 
-      var sweep = ac.createOscillator();
-      var sweepFilter = ac.createBiquadFilter();
-      var sweepGain = ac.createGain();
-      sweep.type = 'sawtooth';
-      sweep.frequency.setValueAtTime(140, t0);
-      sweep.frequency.exponentialRampToValueAtTime(1500, t0 + 0.38);
-      sweep.frequency.exponentialRampToValueAtTime(520, t0 + 1.2);
-      sweepFilter.type = 'lowpass';
-      sweepFilter.Q.value = 7;
-      sweepFilter.frequency.setValueAtTime(420, t0);
-      sweepFilter.frequency.exponentialRampToValueAtTime(7000, t0 + 0.38);
-      sweepFilter.frequency.exponentialRampToValueAtTime(1800, t0 + 1.3);
-      sweepGain.gain.setValueAtTime(0.0001, t0);
-      sweepGain.gain.linearRampToValueAtTime(0.24, t0 + 0.05);
-      sweepGain.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.35);
-      sweep.connect(sweepFilter);
-      sweepFilter.connect(sweepGain);
-      sweepGain.connect(master);
-      sweep.start(t0);
-      sweep.stop(t0 + 1.45);
-
       [1046.5, 1318.5, 1568.0, 2093.0].forEach(function (freq, index) {
-        var start = t0 + 0.06 + index * 0.085;
+        var start = t0 + 0.05 + index * 0.08;
         var osc = ac.createOscillator();
         var gain = ac.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.linearRampToValueAtTime(0.10, start + 0.012);
-        gain.gain.exponentialRampToValueAtTime(0.0005, start + 0.95);
+        gain.gain.linearRampToValueAtTime(0.09, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0005, start + 0.8);
         osc.connect(gain);
         gain.connect(master);
         osc.start(start);
-        osc.stop(start + 1.0);
+        osc.stop(start + 0.85);
       });
-
-      var sub = ac.createOscillator();
-      var subGain = ac.createGain();
-      sub.type = 'sine';
-      sub.frequency.setValueAtTime(95, t0);
-      sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.35);
-      subGain.gain.setValueAtTime(0.0001, t0);
-      subGain.gain.linearRampToValueAtTime(0.28, t0 + 0.015);
-      subGain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.4);
-      sub.connect(subGain);
-      subGain.connect(master);
-      sub.start(t0);
-      sub.stop(t0 + 0.45);
-    } catch (e) { /* the chime is cosmetic */ }
+    } catch (e) { /* cosmetic */ }
   }
 
-  /* ================= voice output ================= */
+  /* ================= speech output (browser) ================= */
 
   function loadVoices() {
     try {
@@ -520,21 +404,16 @@
     if (!state.voices.length) loadVoices();
     var best = null;
     var bestScore = -1;
-
     for (var i = 0; i < state.voices.length; i++) {
       var voice = state.voices[i];
       var name = (voice.name || '').toLowerCase();
       var lang = (voice.lang || '').toLowerCase();
       var score = 0;
-
       if (lang.indexOf('en-gb') === 0) score += 6;
       else if (lang.indexOf('en') === 0) score += 2;
       else continue;
-
       if (/male|daniel|arthur|george|ryan|oliver|brian|guy|thomas|james/.test(name)) score += 4;
       if (/female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy/.test(name)) score -= 5;
-      if (/google uk english male/.test(name)) score += 3;
-
       if (score > bestScore) { bestScore = score; best = voice; }
     }
     return best;
@@ -544,18 +423,8 @@
     return new Promise(function (resolve) {
       var synth = window.speechSynthesis;
       if (!synth) { resolve(); return; }
-
-      var finished = false;
-      var guard = 0;
-      var finish = function () {
-        if (finished) return;
-        finished = true;
-        clearTimeout(guard);
-        resolve();
-      };
-
-      guard = setTimeout(finish, clamp(text.length * 110, 3000, 25000));
-
+      var done = false;
+      var finish = function () { if (done) return; done = true; resolve(); };
       try {
         var utterance = new SpeechSynthesisUtterance(text);
         var voice = pickVoice();
@@ -563,11 +432,8 @@
         utterance.lang = voice && voice.lang ? voice.lang : 'en-GB';
         utterance.rate = 0.98;
         utterance.pitch = 0.82;
-        utterance.volume = 1;
         utterance.onend = finish;
         utterance.onerror = finish;
-
-        synth.cancel();
         synth.speak(utterance);
       } catch (e) {
         finish();
@@ -575,67 +441,110 @@
     });
   }
 
-  function speakNative(text) {
-    return new Promise(function (resolve) {
-      var estimated = clamp(text.length * 85 + 900, 1800, 22000);
-      try { BRIDGE.speakNative(text); } catch (e) { resolve(); return; }
-      setTimeout(resolve, estimated);
+  /** Split a spoken reply into sentences; no sentence cap, just clean pieces. */
+  function splitSentences(text) {
+    var value = String(text || '').trim();
+    if (!value) return [];
+
+    var out = [];
+    var current = '';
+
+    var flush = function () {
+      var piece = current.trim();
+      current = '';
+      if (!piece) return;
+      var complete = /[.!?]$/.test(piece);
+      if (piece.length < 12 && !complete && out.length) out[out.length - 1] += ' ' + piece;
+      else out.push(piece);
+    };
+
+    for (var i = 0; i < value.length; i++) {
+      var c = value.charAt(i);
+      if (c === '\n') { flush(); continue; }
+      current += c;
+      if (c !== '.' && c !== '!' && c !== '?') continue;
+
+      /* decimals ("3.14") and lowercase continuations stay in one sentence */
+      if (c === '.' && i + 1 < value.length && /[0-9]/.test(value.charAt(i + 1))) continue;
+      var next = i + 1;
+      while (next < value.length && value.charAt(next) === ' ') next++;
+      if (next < value.length && /[a-z]/.test(value.charAt(next))) continue;
+
+      flush();
+    }
+    flush();
+
+    var capped = [];
+    for (var j = 0; j < out.length; j++) {
+      if (out[j].length <= 320) { capped.push(out[j]); continue; }
+      var parts = out[j].split(/(?<=,)\s+/);
+      for (var k = 0; k < parts.length; k++) if (parts[k].trim()) capped.push(parts[k].trim());
+    }
+    return capped;
+  }
+
+  function fetchTts(sentence) {
+    return request('/tts', { text: sentence }, 20000).then(function (response) {
+      if (!response.ok) throw new Error('/tts HTTP ' + response.status);
+      return response.blob();
+    }).then(function (blob) {
+      if (!blob || blob.size < 400) throw new Error('/tts returned no audio');
+      return blob;
     });
   }
 
-  function speakDevice(text) {
-    if (BRIDGE && BRIDGE.speakNative) return speakNative(text);
-    return speakSynthesis(text);
-  }
+  /**
+   * Play sentence by sentence, prefetching the next sentence while the current
+   * one plays. No timeout, so a long answer is never cut off.
+   */
+  function speakReply(text) {
+    var sentences = splitSentences(text);
+    if (!sentences.length) return Promise.resolve();
 
-  function playAudioBlob(blob) {
-    return new Promise(function (resolve, reject) {
-      var url;
-      try {
-        url = URL.createObjectURL(blob);
-      } catch (e) {
-        reject(e || new Error('audio url failed'));
-        return;
-      }
+    stopAudio();
+    phase('speaking');
 
-      var audio = state.voiceAudio || new Audio();
-      state.voiceAudio = audio;
-      state.speakingUrl = url;
+    var index = 0;
+    var pending = fetchTts(sentences[0]);
 
-      var done = false;
-      var hardStop = 0;
-
-      var settle = function (error) {
-        if (done) return;
-        done = true;
-        clearTimeout(hardStop);
-        audio.onplay = null;
-        audio.onended = null;
-        audio.onerror = null;
-        if (state.speakingUrl === url) {
-          try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
-          state.speakingUrl = '';
-        }
-        if (error) reject(error); else resolve();
+    return new Promise(function (resolve) {
+      var finish = function () {
+        stopAudio();
+        resolve();
       };
 
-      audio.onplay = function () { /* playing */ };
-      audio.onended = function () { settle(); };
-      audio.onerror = function () { settle(new Error('audio decode failed')); };
-      audio.preload = 'auto';
-      audio.src = url;
+      var next = function () {
+        if (index >= sentences.length) { finish(); return; }
+        var sentence = sentences[index];
+        var blobPromise = pending;
+        index++;
+        pending = index < sentences.length ? fetchTts(sentences[index]) : null;
 
-      var started;
-      try {
-        started = audio.play();
-      } catch (e) {
-        settle(e || new Error('playback blocked'));
-        return;
-      }
-      if (started && started['catch']) {
-        started['catch'](function (e) { settle(e || new Error('playback blocked')); });
-      }
-      hardStop = setTimeout(function () { settle(); }, 30000);
+        blobPromise.then(function (blob) {
+          var url = URL.createObjectURL(blob);
+          var audio = state.audio || new Audio();
+          state.audio = audio;
+          state.audioUrl = url;
+          audio.onended = function () {
+            try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+            state.audioUrl = '';
+            next();
+          };
+          audio.onerror = function () {
+            try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+            speakSynthesis(sentence).then(next);
+          };
+          audio.src = url;
+          var played = audio.play();
+          if (played && played['catch']) {
+            played['catch'](function () { speakSynthesis(sentence).then(next); });
+          }
+        })['catch'](function () {
+          speakSynthesis(sentence).then(next);
+        });
+      };
+
+      next();
     });
   }
 
@@ -661,385 +570,38 @@
     });
   }
 
-  var ttsCache = {};
+  /* ================= browser wake word & commands ================= */
 
-  function speakReply(text) {
-    var words = String(text || '').trim();
-    if (!words) return Promise.resolve();
-
-    stopAudioElement();
-    cancelSpeechSynthesis();
-    state.speaking = true;
-    phase('speaking');
-
-    var finish = function () { state.speaking = false; };
-
-    if (!WORKER_URL) {
-      return speakDevice(words).then(finish, finish);
-    }
-
-    var getBlob;
-    if (ttsCache[words]) {
-      getBlob = Promise.resolve(ttsCache[words]);
-    } else {
-      getBlob = request('/tts', { text: words }, 15000).then(function (response) {
-        if (!response.ok) throw new Error('/tts HTTP ' + response.status);
-        return response.blob();
-      }).then(function (blob) {
-        if (!blob || blob.size < 400) throw new Error('/tts returned no audio');
-        if (words.length <= 60) ttsCache[words] = blob;
-        return blob;
-      });
-    }
-
-    return getBlob.then(playAudioBlob)['catch'](function (error) {
-      log('worker voice unavailable (' + (error && error.message ? error.message : 'error') + '), using device voice');
-      return speakDevice(words);
-    }).then(finish, finish);
+  function stopKeyword() {
+    clearTimeout(state.keywordTimer);
+    state.keywordTimer = 0;
+    var rec = state.keywordRec;
+    state.keywordRec = null;
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
   }
 
-  /* ================= conversation state machine ================= */
-
-  function markSession(active) {
-    if (!BRIDGE || !BRIDGE.setSessionActive) return;
-    try { BRIDGE.setSessionActive(!!active); } catch (e) { /* ignore */ }
-  }
-
-  function clearSilenceTimer() {
-    clearTimeout(state.silenceTimer);
-    state.silenceTimer = 0;
-  }
-
-  function resetSilenceTimer() {
-    clearSilenceTimer();
-    if (!state.running || !state.inConversation) return;
-    state.silenceTimer = setTimeout(function () {
-      state.silenceTimer = 0;
-      if (state.inConversation && !state.speaking && !state.busy) returnToStandby();
-    }, COMMAND_SILENCE_MS);
-  }
-
-  function wake(greeting) {
-    if (state.waking || state.busy) return;
-
-    state.waking = true;
-    state.inConversation = true;
-    state.running = true;
-
-    stopWebEngines();
-    if (BRIDGE && BRIDGE.stopCommand) {
-      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
-    }
-    markSession(true);
-
-    ensureAudioContext();
-    phase('speaking');
-    vibrate([30, 50, 30]);
-    playChime();
-
-    speakReply(greeting || 'At your service, sir.').then(function () {
-      state.waking = false;
-      if (!state.inConversation) return;
-      enterCommandMode();
-    }, function () {
-      state.waking = false;
-      if (state.inConversation) enterCommandMode();
-    });
-  }
-
-  function enterCommandMode() {
-    if (!state.inConversation || state.speaking || state.busy) return;
-    phase('listening');
-    resetSilenceTimer();
+  function stopCommandRecognition() {
     clearTimeout(state.restartTimer);
-    state.restartTimer = setTimeout(startCommandCapture, RESTART_MS);
-  }
-
-  function startCommandCapture() {
-    if (!state.running || !state.inConversation || state.speaking || state.busy) return;
-
-    if (BRIDGE && BRIDGE.startCommand) {
-      try { BRIDGE.startCommand(); } catch (e) { log('native command turn failed'); }
-      return;
-    }
-    startWebCommandRecognition();
-  }
-
-  function stopCommandCapture() {
-    if (BRIDGE && BRIDGE.stopCommand) {
-      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
-      return;
-    }
-    stopCommandRecognition();
-  }
-
-  function returnToStandby() {
-    clearSilenceTimer();
-    clearTimeout(state.restartTimer);
-    stopCommandCapture();
-    stopWebEngines();
-
-    state.inConversation = false;
-    state.waking = false;
+    state.restartTimer = 0;
+    var rec = state.commandRec;
+    state.commandRec = null;
     state.listening = false;
-    state.busy = false;
-    markSession(false);
-
-    if (!state.running) {
-      phase('uninit');
-      return;
-    }
-    phase('idle');
-    if (!BRIDGE) resumeWebEngines();
-  }
-
-  /** Second tap: kill speech, stop listening, hand the mic back to the service. */
-  function dismissAwake() {
-    cancelSpeechSynthesis();
-    stopAudioElement();
-    stopWebEngines();
-    if (BRIDGE && BRIDGE.stopCommand) {
-      try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
-    }
-
-    clearSilenceTimer();
-    clearTimeout(state.restartTimer);
-
-    state.inConversation = false;
-    state.waking = false;
-    state.speaking = false;
-    state.listening = false;
-    state.busy = false;
-    markSession(false);
-
-    phase(state.running ? 'idle' : 'uninit');
-
-    if (BRIDGE && BRIDGE.dismiss) {
-      try { BRIDGE.dismiss(); } catch (e) { log('dismiss failed'); }
-      return;
-    }
-    if (state.running) resumeWebEngines();
-  }
-
-  /* ================= command handling ================= */
-
-  function normalize(text) {
-    return String(text || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9 ]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function sayReply(text, keepConversation) {
-    state.busy = true;
-    clearSilenceTimer();
-    stopCommandCapture();
-    stopWebEngines();
-
-    var finish = function () {
-      state.busy = false;
-      if (keepConversation !== false && state.inConversation) enterCommandMode();
-      else returnToStandby();
-    };
-    return speakReply(text).then(finish, finish);
-  }
-
-  function torchOff() {
-    var stream = state.torchStream;
-    state.torchStream = null;
-    if (!stream) return;
-    try { stream.getTracks().forEach(function (track) { track.stop(); }); } catch (e) { /* ignore */ }
-  }
-
-  function torchSet(on) {
-    if (!on) {
-      if (!state.torchStream) { sayReply('The flashlight is already off, Sir.', true); return; }
-      torchOff();
-      sayReply('Flashlight off, Sir.', true);
-      return;
-    }
-    if (state.torchStream) { sayReply('The flashlight is already on, Sir.', true); return; }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      sayReply('This device gives me no torch, Sir.', true);
-      return;
-    }
-
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(function (stream) {
-      var track = stream.getVideoTracks()[0];
-      var caps = track && track.getCapabilities ? track.getCapabilities() : {};
-      if (!track || !caps.torch) {
-        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
-        sayReply('This camera has no torch, Sir.', true);
-        return;
-      }
-      state.torchStream = stream;
-      var applied = track.applyConstraints({ advanced: [{ torch: true }] });
-      if (applied && applied['catch']) applied['catch'](function () { /* ignore */ });
-      sayReply('Flashlight on, Sir.', true);
-    })['catch'](function () {
-      sayReply('The camera would not cooperate, Sir.', true);
-    });
-  }
-
-  function systemStatus() {
-    var battery = navigator.getBattery ? navigator.getBattery() : Promise.reject(new Error('no battery api'));
-    battery.then(function (info) {
-      var parts = [];
-      if (info) {
-        parts.push('power at ' + Math.round(info.level * 100) + ' per cent' + (info.charging ? ' and charging' : ''));
-      } else {
-        parts.push('battery telemetry is unavailable');
-      }
-      parts.push('the network uplink is ' + (navigator.onLine ? 'live' : 'down'));
-      sayReply('Sir, ' + parts.join(', and ') + '.', true);
-    }, function () {
-      sayReply('Sir, battery telemetry is unavailable, and the network uplink is ' + (navigator.onLine ? 'live.' : 'down.'), true);
-    });
-  }
-
-  function parseTimer(text) {
-    if (text.indexOf('timer') === -1) return 0;
-    var pattern = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)/g;
-    var total = 0;
-    var match;
-    while ((match = pattern.exec(text))) {
-      var amount = parseFloat(match[1]);
-      if (!isFinite(amount) || amount <= 0) continue;
-      var unit = match[2].charAt(0);
-      if (unit === 'h') total += amount * 3600000;
-      else if (unit === 'm') total += amount * 60000;
-      else total += amount * 1000;
-    }
-    if (total < 1000) return 0;
-    return Math.min(total, 12 * 3600000);
-  }
-
-  function timerLabel(ms) {
-    var seconds = Math.round(ms / 1000);
-    if (seconds < 120) return seconds + (seconds === 1 ? ' second' : ' seconds');
-    var minutes = Math.round(seconds / 60);
-    return minutes + (minutes === 1 ? ' minute' : ' minutes');
-  }
-
-  function startTimer(ms) {
-    if (state.timerId) { clearTimeout(state.timerId); state.timerId = 0; }
-    var label = timerLabel(ms);
-    sayReply('Timer set for ' + label + ', Sir.', true);
-
-    state.timerId = setTimeout(function () {
-      state.timerId = 0;
-      vibrate([220, 120, 220, 120, 220]);
-      playChime();
-      sayReply('Sir, your ' + label + ' timer has elapsed.', false);
-    }, ms);
-  }
-
-  function runLocalCommand(text) {
-    if (/\b(flashlight|torch)\b/.test(text)) {
-      if (/\boff\b/.test(text)) { torchSet(false); return true; }
-      if (/\bon\b/.test(text)) { torchSet(true); return true; }
-    }
-    if (/\b(system status|status report|status check|battery status|battery check|battery level)\b/.test(text)) {
-      systemStatus();
-      return true;
-    }
-    var ms = parseTimer(text);
-    if (ms > 0) { startTimer(ms); return true; }
-    return false;
-  }
-
-  function askJarvis(text) {
-    state.busy = true;
-    phase('thinking');
-
-    var payload = { message: text, history: state.history };
-
-    request('/chat', payload, 25000).then(function (response) {
-      return response.text().then(function (raw) {
-        var data = null;
-        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
-        if (!response.ok) {
-          throw new Error('/chat HTTP ' + response.status);
-        }
-        if (!data || typeof data !== 'object' || !data.reply) {
-          throw new Error('/chat response missing reply');
-        }
-        return data;
-      });
-    }).then(function (data) {
-      var reply = String(data.reply).trim();
-      state.history.push({ role: 'user', content: text });
-      state.history.push({ role: 'assistant', content: reply });
-      if (state.history.length > 12) state.history = state.history.slice(-12);
-
-      state.busy = false;
-      if (state.inConversation) sayReply(reply, true);
-      else returnToStandby();
-    })['catch'](function (error) {
-      log('chat failed: ' + (error && error.message ? error.message : 'unknown'));
-      state.busy = false;
-      if (state.inConversation) sayReply('I could not reach my core, Sir.', true);
-      else returnToStandby();
-    });
-  }
-
-  function handleCommand(raw) {
-    var text = normalize(raw);
-    if (!text) {
-      if (state.inConversation) enterCommandMode();
-      else returnToStandby();
-      return;
-    }
-    resetSilenceTimer();
-
-    if (runLocalCommand(text)) return;
-    askJarvis(text);
-  }
-
-  /* ================= browser wake engines ================= */
-
-  function resumeWebEngines() {
-    if (BRIDGE || !state.running) return;
-    ensureKeyword();
-    setTimeout(startSnapStream, 1500);
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
   }
 
   function keywordSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
-  function scheduleKeyword() {
-    if (BRIDGE) return;
-    clearTimeout(state.keywordTimer);
-    state.keywordTimer = setTimeout(ensureKeyword, RESTART_MS);
-  }
-
-  function pauseKeyword() {
-    state.keywordPaused = true;
-    stopKeyboard();
-  }
-
-  function resumeKeyword() {
-    state.keywordPaused = false;
-    scheduleKeyword();
-  }
-
   function ensureKeyword() {
-    if (BRIDGE || !state.running || state.keywordPaused) return;
-    if (state.inConversation || state.waking || state.listening || state.speaking || state.busy) return;
-    if (state.keywordRec) return;
+    if (BRIDGE || !state.running || !keywordSupported()) return;
+    if (state.keywordPaused || state.keywordRec) return;
+    if (state.inConversation || state.busy || state.speaking) return;
     if (document.hidden) return;
-    if (!keywordSupported()) return;
 
     var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     var rec;
-    try {
-      rec = new Recognition();
-    } catch (e) {
-      scheduleKeyword();
-      return;
-    }
+    try { rec = new Recognition(); } catch (e) { return; }
 
     state.keywordRec = rec;
     rec.lang = 'en-GB';
@@ -1050,197 +612,45 @@
     rec.onresult = function (event) {
       var said = '';
       for (var i = event.resultIndex; i < event.results.length; i++) {
-        for (var a = 0; a < event.results[i].length; a++) {
-          said += ' ' + event.results[i][a].transcript;
-        }
+        for (var a = 0; a < event.results[i].length; a++) said += ' ' + event.results[i][a].transcript;
       }
-      if (/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) wake('At your service, sir.');
+      if (/\b(jarvis|jervis|javis|jarvus)\b/i.test(said)) wake();
     };
 
     rec.onerror = function (event) {
       var code = event && event.error ? event.error : '';
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        state.keywordPaused = true;
-      } else if (code === 'audio-capture') {
-        stopSnapStream();
-      }
+      if (code === 'not-allowed' || code === 'service-not-allowed') state.keywordPaused = true;
     };
 
     rec.onend = function () {
       if (state.keywordRec === rec) state.keywordRec = null;
-      if (!state.running || state.keywordPaused || state.inConversation || state.speaking) return;
-      scheduleKeyword();
+      if (!state.running || state.keywordPaused) return;
+      clearTimeout(state.keywordTimer);
+      state.keywordTimer = setTimeout(ensureKeyword, RESTART_MS);
     };
 
-    try {
-      rec.start();
-    } catch (e) {
+    try { rec.start(); } catch (e) {
       state.keywordRec = null;
-      scheduleKeyword();
+      clearTimeout(state.keywordTimer);
+      state.keywordTimer = setTimeout(ensureKeyword, RESTART_MS);
     }
   }
 
-  function buildBars() {
-    var minF = 90;
-    var maxF = 11000;
-    if (!state.snapBars) state.snapBars = new Int32Array(48);
-    for (var i = 0; i < 48; i++) {
-      var freq = minF * Math.pow(maxF / minF, i / 47);
-      var index = Math.round(freq / state.snapBinHz);
-      state.snapBars[i] = clamp(index, 1, state.snapFreq.length - 1);
-    }
-  }
-
-  /** Standby snap detection; only used outside the APK, where the service owns it. */
-  function analyzeSnap() {
-    var analyser = state.snapAnalyser;
-    var freq = state.snapFreq;
-    if (!analyser || !freq) return;
-
-    try {
-      analyser.getByteFrequencyData(freq);
-    } catch (e) {
-      return;
-    }
-
-    var sum = 0;
-    var highSum = 0;
-    var highCount = 0;
-    var lowSum = 0;
-    var lowCount = 0;
-
-    for (var i = 1; i < freq.length; i++) {
-      var value = freq[i];
-      var hz = i * state.snapBinHz;
-      sum += value;
-      if (hz >= 1500 && hz <= 3500) { highSum += value; highCount++; }
-      else if (hz < 1000) { lowSum += value; lowCount++; }
-    }
-
-    var average = sum / Math.max(1, freq.length - 1);
-    var high = highCount ? highSum / highCount : 0;
-    var low = lowCount ? lowSum / lowCount : 0;
-    var concentration = high / Math.max(average, 1);
-    var highToLow = high / Math.max(low, 1);
-    var now = performance.now();
-
-    if (state.running && !state.inConversation && !state.waking && !state.listening && !state.speaking && !state.busy) {
-      var ratio = high / Math.max(state.snapFloor, 1);
-      var threshold = 3.5 * (1.5 - 50 / 100);
-
-      if (state.snapCand) {
-        if (high > state.snapCand.peak) state.snapCand.peak = high;
-        var dt = now - state.snapCand.t0;
-        if (high <= state.snapCand.peak * 0.5 && dt >= 8) {
-          state.snapCand = null;
-          if (now - state.snapLast > 350) {
-            state.snapLast = now;
-            wake('At your service, sir.');
-            return;
-          }
-        } else if (dt > 55) {
-          state.snapFloor = Math.max(state.snapFloor, high * 0.75);
-          state.snapCand = null;
-        }
-      } else if (ratio >= threshold && concentration > 1.35 && highToLow > 1.35 && high > 22 && now - state.snapLast > 350) {
-        state.snapCand = { t0: now, peak: high };
-      }
-    }
-
-    if (!state.snapCand && high < state.snapFloor * 1.8) {
-      state.snapFloor += (high - state.snapFloor) * 0.05;
-    }
-    state.snapFloor = clamp(state.snapFloor, 1.5, 90);
-  }
-
-  function startSnapStream() {
-    if (BRIDGE || !state.running || state.snapStream || state.snapStarting) return;
-    if (state.inConversation || state.waking || state.listening || state.speaking || state.busy) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-
-    var ctx = ensureAudioContext();
-    if (!ctx) return;
-
-    state.snapStarting = true;
-    var resumed = Promise.resolve();
-    try {
-      if (ctx.state === 'suspended' && ctx.resume) resumed = ctx.resume()['catch'](function () { /* ignore */ });
-    } catch (e) { /* ignore */ }
-
-    resumed.then(function () {
-      return navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          channelCount: 1
-        }
-      });
-    }).then(function (stream) {
-      state.snapStarting = false;
-      if (!state.running || state.inConversation || state.speaking || state.busy) {
-        try { stream.getTracks().forEach(function (track) { track.stop(); }); } catch (e) { /* ignore */ }
-        return;
-      }
-
-      state.snapStream = stream;
-
-      var track = stream.getAudioTracks()[0];
-      if (track) {
-        track.onmute = function () { stopSnapStream(); };
-        track.onended = function () { stopSnapStream(); };
-      }
-
-      var source = ctx.createMediaStreamSource(stream);
-      var analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.15;
-
-      state.snapSource = source;
-      state.snapAnalyser = analyser;
-      state.snapFreq = new Uint8Array(analyser.frequencyBinCount);
-      state.snapSampleRate = ctx.sampleRate || 48000;
-      state.snapBinHz = state.snapSampleRate / analyser.fftSize;
-
-      source.connect(analyser);
-      buildBars();
-
-      state.snapFloor = 6;
-      state.snapCand = null;
-      clearInterval(state.snapTimer);
-      state.snapTimer = setInterval(analyzeSnap, 12);
-    })['catch'](function () {
-      state.snapStarting = false;
-    });
-  }
-
-  /* ================= browser command recognition ================= */
-
-  function startWebCommandRecognition() {
+  function startCommandRecognition() {
+    if (BRIDGE || !state.running || !state.inConversation || state.busy || state.speaking) return;
     var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
-      log('speech recognition unavailable');
-      returnToStandby();
-      return;
-    }
-    if (!state.running || !state.inConversation || state.speaking || state.busy) return;
+    if (!Recognition) { returnToStandby(); return; }
 
-    pauseKeyword();
-    stopSnapStream();
-
+    stopKeyword();
     var rec;
-    try {
-      rec = new Recognition();
-    } catch (e) {
-      returnToStandby();
-      return;
-    }
+    try { rec = new Recognition(); } catch (e) { returnToStandby(); return; }
 
     var handled = false;
     var transcript = '';
-
     state.commandRec = rec;
     state.listening = true;
+    phase('listening');
+
     rec.lang = 'en-GB';
     rec.interimResults = true;
     rec.continuous = false;
@@ -1254,53 +664,172 @@
         if (event.results[i].isFinal) isFinal = true;
       }
       text = text.trim();
-      if (text) {
-        transcript = text;
-        resetSilenceTimer();
-      }
-      if (isFinal && text && !handled) {
-        handled = true;
-        handleCommand(text);
-      }
+      if (text) { transcript = text; armSilence(); }
+      if (isFinal && text && !handled) { handled = true; handleCommand(text); }
     };
 
     rec.onerror = function (event) {
-      var code = event && event.error ? event.error : 'unknown';
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        returnToStandby();
-      }
+      var code = event && event.error ? event.error : '';
+      if (code === 'not-allowed' || code === 'service-not-allowed') returnToStandby();
     };
 
     rec.onend = function () {
       if (state.commandRec !== rec) return;
       state.commandRec = null;
       state.listening = false;
-
-      if (!handled && transcript && state.inConversation) {
-        handled = true;
-        handleCommand(transcript);
-        return;
-      }
+      if (!handled && transcript && state.inConversation) { handled = true; handleCommand(transcript); return; }
       if (!handled && state.running && state.inConversation && !state.speaking && !state.busy && state.silenceTimer) {
-        clearTimeout(state.restartTimer);
-        state.restartTimer = setTimeout(function () {
-          if (state.running && state.inConversation && !state.speaking && !state.busy) {
-            startWebCommandRecognition();
-          }
-        }, RESTART_MS);
+        state.restartTimer = setTimeout(startCommandRecognition, RESTART_MS);
       }
     };
 
-    try {
-      rec.start();
-    } catch (e) {
+    try { rec.start(); } catch (e) {
       state.commandRec = null;
       state.listening = false;
       returnToStandby();
     }
   }
 
-  /* ================= wake lock ================= */
+  /* ================= conversation ================= */
+
+  function armSilence() {
+    clearTimeout(state.silenceTimer);
+    state.silenceTimer = setTimeout(function () {
+      state.silenceTimer = 0;
+      if (state.inConversation && !state.speaking && !state.busy) returnToStandby();
+    }, SILENCE_MS);
+  }
+
+  function clearSilence() {
+    clearTimeout(state.silenceTimer);
+    state.silenceTimer = 0;
+  }
+
+  function wake() {
+    if (state.busy || state.inConversation) return;
+    state.inConversation = true;
+    state.running = true;
+    stopKeyword();
+    clearTimeout(state.restartTimer);
+    ensureAudioContext();
+    vibrate([30, 50, 30]);
+    playChime();
+    speakReply('At your service, Sir.').then(startCommandRecognition, startCommandRecognition);
+  }
+
+  function returnToStandby() {
+    clearSilence();
+    clearTimeout(state.restartTimer);
+    stopCommandRecognition();
+    stopKeyword();
+    state.inConversation = false;
+    state.busy = false;
+    phase(state.running ? 'idle' : 'uninit');
+    if (!BRIDGE && state.running) {
+      state.keywordPaused = false;
+      ensureKeyword();
+    }
+  }
+
+  /** One turn: ask the Worker, run any device actions, speak the answer. */
+  function handleCommand(text) {
+    state.busy = true;
+    phase('thinking');
+    stopCommandRecognition();
+    clearSilence();
+
+    var payload = { message: text, history: state.history };
+    request('/chat', payload, 60000).then(function (response) {
+      return response.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+        if (!response.ok) throw new Error('/chat HTTP ' + response.status);
+        if (!data || typeof data !== 'object' || !data.reply) throw new Error('/chat response missing reply');
+        return data;
+      });
+    }).then(function (data) {
+      var reply = String(data.reply || '').trim();
+      var actions = Array.isArray(data.actions) ? data.actions : [];
+
+      /* A browser cannot run the phone actions; tell the user honestly. */
+      if (actions.length && !BRIDGE) {
+        reply += ' I can only carry that out inside the Android app, Sir.';
+      }
+
+      remember('user', text);
+      remember('assistant', reply);
+
+      state.busy = false;
+      return speakReply(reply).then(function () {
+        if (!state.inConversation) return;
+        if (actions.length && !BRIDGE) { returnToStandby(); return; }
+        armSilence();
+        startCommandRecognition();
+      });
+    })['catch'](function (error) {
+      log('chat failed: ' + (error && error.message ? error.message : 'unknown'));
+      state.busy = false;
+      speakReply('I could not reach my core, Sir.').then(function () {
+        if (state.inConversation) { armSilence(); startCommandRecognition(); }
+      });
+    });
+  }
+
+  /* ================= native bridge ================= */
+
+  window.jarvis = {
+    onAppResume: function () {
+      loadHistory();
+      if (BRIDGE) {
+        if (BRIDGE.hasOverlayPermission && BRIDGE.hasOverlayPermission()) {
+          state.running = true;
+          phase('idle');
+        }
+        return;
+      }
+      if (state.running && !state.inConversation) ensureKeyword();
+    },
+
+    onAppPause: function () {
+      if (BRIDGE) return;
+      stopKeyword();
+      stopCommandRecognition();
+      clearSilence();
+      stopAudio();
+      state.inConversation = false;
+      state.busy = false;
+      state.speaking = false;
+    }
+  };
+
+  /* ================= tap handling ================= */
+
+  function onTap(event) {
+    if (event && event.type === 'keydown') event.preventDefault();
+
+    ensureAudioContext();
+    unlockAudio();
+
+    if (BRIDGE) {
+      if (BRIDGE.requestOverlayPermission && BRIDGE.hasOverlayPermission && !BRIDGE.hasOverlayPermission()) {
+        BRIDGE.requestOverlayPermission();
+      }
+      if (BRIDGE.start) { try { BRIDGE.start(); } catch (e) { log('service start failed'); } }
+      if (BRIDGE.listen) { try { BRIDGE.listen(); } catch (e) { /* ignore */ } }
+      if (BRIDGE.isAccessibilityEnabled && !BRIDGE.isAccessibilityEnabled() && BRIDGE.openAccessibilitySettings) {
+        try { BRIDGE.openAccessibilitySettings(); } catch (e) { /* ignore */ }
+      }
+      state.running = true;
+      phase('idle');
+      return;
+    }
+
+    state.running = true;
+    state.keywordPaused = false;
+    phase('idle');
+    requestWakeLock();
+    ensureKeyword();
+  }
 
   function requestWakeLock() {
     if (!('wakeLock' in navigator) || !navigator.wakeLock) return;
@@ -1314,208 +843,58 @@
     } catch (e) { /* ignore */ }
   }
 
-  function releaseWakeLock() {
-    var lock = state.wakeLock;
-    state.wakeLock = null;
-    if (!lock) return;
-    try { lock.release(); } catch (e) { /* ignore */ }
-  }
-
-  /* ================= tap handling ================= */
-
-  /**
-   * First tap unlocks audio, takes the permissions and starts the standby
-   * listener. Any tap while awake dismisses the overlay and hands the
-   * microphone back to the service.
-   */
-  function onTap(event) {
-    if (event && event.preventDefault && event.type === 'keydown') event.preventDefault();
-
-    if (state.inConversation || state.speaking || state.waking || state.busy) {
-      dismissAwake();
-      return;
-    }
-
-    if (!state.running) {
-      startStandby();
-      return;
-    }
-
-    /* idle: recover from a microphone the OS or another app took away */
-    purgeStuckAudioState();
-    ensureAudioContext();
-    phase('idle');
-    markSession(false);
-    if (!BRIDGE) resumeWebEngines();
-  }
-
-  function startStandby() {
-    if (state.running) return;
-
-    state.started = true;
-    purgeStuckAudioState();
-
-    ensureAudioContext();
-    unlockMediaElements();
-    requestWakeLock();
-
-    state.running = true;
-    state.inConversation = false;
-    state.waking = false;
-    state.speaking = false;
-    state.listening = false;
-    state.busy = false;
-
-    phase('idle');
-    markSession(false);
-
-    if (BRIDGE) {
-      if (BRIDGE.startService) {
-        try { BRIDGE.startService(); } catch (e) { log('service start failed'); }
-      }
-      return;
-    }
-
-    resumeWebEngines();
-  }
-
   STAGE.addEventListener('click', onTap, { passive: true });
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') onTap(event);
   });
 
-  /* ================= native bridge ================= */
-
-  window.jarvis = {
-    /** The service heard "Jarvis" or a double snap. */
-    onNativeWake: function () {
-      if (state.waking) return;
-      purgeStuckAudioState();
-      state.running = true;
-      state.started = true;
-      ensureAudioContext();
-      requestWakeLock();
-      state.inConversation = true;
-      wake('At your service, sir.');
-    },
-
-    /** The activity came back to the foreground. */
-    onAppResume: function () {
-      purgeStuckAudioState();
-      if (state.waking || state.inConversation) return;
-      if (state.running) {
-        ensureAudioContext();
-        requestWakeLock();
-        phase('idle');
-        return;
-      }
-      phase('uninit');
-    },
-
-    /** The activity left the foreground: release the microphone to the service. */
-    onAppPause: function () {
-      cancelSpeechSynthesis();
-      stopAudioElement();
-      stopWebEngines();
-      if (BRIDGE && BRIDGE.stopCommand) {
-        try { BRIDGE.stopCommand(); } catch (e) { /* ignore */ }
-      }
-      state.speaking = false;
-      state.listening = false;
-      clearSilenceTimer();
-      markSession(false);
-    },
-
-    /** A finished command turn from the native recogniser. */
-    onCommandResult: function (text) {
-      if (!state.running) return;
-      if (!state.inConversation) {
-        state.inConversation = true;
-        markSession(true);
-      }
-      resetSilenceTimer();
-      handleCommand(text);
-    },
-
-    /** The native recogniser reported a problem. */
-    onCommandError: function (code) {
-      log('native command: ' + code);
-      if (!state.inConversation || state.speaking || state.busy) return;
-      if (code === 'no-speech' || code === 'no-match') {
-        if (state.silenceTimer) {
-          clearTimeout(state.restartTimer);
-          state.restartTimer = setTimeout(startCommandCapture, RESTART_MS);
-        }
-        return;
-      }
-      if (code === 'unsupported' || code === 'permission') returnToStandby();
-    }
-  };
-
-  /* ================= lifecycle ================= */
-
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) {
-      cancelSpeechSynthesis();
-      stopAudioElement();
-      stopWebEngines();
-      state.speaking = false;
-      state.listening = false;
-      clearSilenceTimer();
-      markSession(false);
-      return;
-    }
-    purgeStuckAudioState();
-    if (state.running) {
-      ensureAudioContext();
-      phase('idle');
-      if (!BRIDGE) resumeWebEngines();
-    }
-  });
-
-  window.addEventListener('pagehide', function () {
-    cancelSpeechSynthesis();
-    stopAudioElement();
-    stopWebEngines();
-    if (BRIDGE) return;
-    releaseWakeLock();
-    state.running = false;
-    state.inConversation = false;
-    phase('uninit');
-  });
-
-  window.addEventListener('pageshow', function (event) {
-    if (!event.persisted) return;
-    purgeStuckAudioState();
-    state.running = false;
-    state.inConversation = false;
-    state.started = false;
-    phase('uninit');
-  });
-
   /* ================= boot ================= */
 
-  purgeStuckAudioState();
+  loadHistory();
   loadVoices();
   if (window.speechSynthesis) {
     try { window.speechSynthesis.onvoiceschanged = loadVoices; } catch (e) { /* ignore */ }
   }
   phase('uninit');
 
-  if (BRIDGE && BRIDGE.setSessionActive) {
-    try { BRIDGE.setSessionActive(false); } catch (e) { /* ignore */ }
-  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      if (BRIDGE) return;
+      stopKeyword();
+      stopCommandRecognition();
+      clearSilence();
+      stopAudio();
+      state.speaking = false;
+      state.listening = false;
+      return;
+    }
+    if (BRIDGE) {
+      if (state.running) phase('idle');
+      return;
+    }
+    if (state.running && !state.inConversation) {
+      phase('idle');
+      ensureKeyword();
+    }
+  });
+
+  window.addEventListener('pagehide', function () {
+    stopKeyword();
+    stopCommandRecognition();
+    stopAudio();
+    if (BRIDGE) return;
+    try { if (state.wakeLock) state.wakeLock.release(); } catch (e) { /* ignore */ }
+    state.running = false;
+  });
 
   if ('serviceWorker' in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
     var reloading = false;
-
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (!hadController || reloading) return;
       reloading = true;
       window.location.reload();
     });
-
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
       .then(function (registration) {
         try { registration.update(); } catch (e) { /* ignore */ }

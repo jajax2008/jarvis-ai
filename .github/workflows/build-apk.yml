@@ -47,8 +47,8 @@ jobs:
             npx cap add android
           fi
 
-      # Installs AndroidManifest.xml, MainActivity, JarvisService, SnapDetector,
-      # SpeechListener, BootReceiver and the fullscreen theme.
+      # Installs AndroidManifest.xml, the activity and services, the accessibility
+      # config, the fullscreen theme and every PWA launcher icon density.
       - name: Install native shell sources
         run: node scripts/setup-android.mjs
 
@@ -71,6 +71,21 @@ jobs:
           path: android/gradle-build.log
           if-no-files-found: warn
           retention-days: 5
+
+      - name: Verify the packaged manifest and native classes
+        run: |
+          unzip -o -q android/app/build/outputs/apk/debug/app-debug.apk -d apk-check
+          python3 - <<'PY'
+          import sys
+          raw = open('apk-check/AndroidManifest.xml','rb').read().decode('utf-16-le', errors='ignore')
+          required = ['RECORD_AUDIO','FOREGROUND_SERVICE_MICROPHONE','SYSTEM_ALERT_WINDOW',
+                      'BIND_ACCESSIBILITY_SERVICE','JarvisService','JarvisAccessibilityService']
+          missing = [k for k in required if k not in raw]
+          if missing:
+              print('manifest is missing: ' + ', '.join(missing))
+              sys.exit(1)
+          print('manifest verified')
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
