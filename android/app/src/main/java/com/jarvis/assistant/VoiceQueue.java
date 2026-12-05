@@ -1,6 +1,7 @@
 package com.jarvis.assistant;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -10,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.util.Log;
 
 import java.io.File;
@@ -18,6 +20,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,8 +50,15 @@ final class VoiceQueue {
     private static final String TAG = "JarvisVoice";
     private static final long TAIL_BUFFER_MS = 250L;
     private static final long MAX_SENTENCE_CHARS = 320L;
+    private static final long REMOTE_RETRY_MS = 500L;
+
+    /** The custom Fish voice id, pinned in SharedPreferences and reused forever. */
+    static final String PREF_VOICE_ID = "voice_id";
+    /** The device engine's chosen voice name, pinned for the offline fallback. */
+    static final String PREF_TTS_VOICE = "tts_voice";
 
     private final Context context;
+    private final SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService downloads = Executors.newSingleThreadExecutor();
     private final ArrayDeque<Item> queue = new ArrayDeque<>();
@@ -63,14 +73,40 @@ final class VoiceQueue {
     private int pendingTts;
     private int fileCounter;
     private Listener listener;
+    private String voiceId = "";
+    private String ttsVoiceName = "";
 
     VoiceQueue(Context context) {
         this.context = context.getApplicationContext();
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+        this.prefs = this.context.getSharedPreferences("jarvis", Context.MODE_PRIVATE);
+        this.voiceId = prefs.getString(PREF_VOICE_ID, "");
+        this.ttsVoiceName = prefs.getString(PREF_TTS_VOICE, "");
     }
 
     void setListener(Listener target) {
         listener = target;
+    }
+
+    /**
+     * Pin the custom voice. Called with the Worker's FISH_MODEL_ID or with the
+     * id the Worker reported on the last sentence, so a restart can never drop
+     * back to whatever voice Fish would pick on its own.
+     */
+    void setVoiceId(String value) {
+        if (value == null) return;
+        String trimmed = value.trim();
+        if (trimmed.length() == 0 || trimmed.equals(voiceId)) return;
+        voiceId = trimmed;
+        try {
+            prefs.edit().putString(PREF_VOICE_ID, trimmed).apply();
+        } catch (Throwable error) {
+            Log.w(TAG, "cannot persist the voice id", error);
+        }
+    }
+
+    String getVoiceId() {
+        return voiceId;
     }
 
     /** Replaces whatever is playing with this new reply. */
@@ -249,6 +285,7 @@ final class VoiceQueue {
                         tts.setLanguage(Locale.UK);
                         tts.setPitch(0.82f);
                         tts.setSpeechRate(0.98f);
+                        applyPreferredVoice();
                         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                             @Override
                             public void onStart(String utteranceId) {
@@ -285,6 +322,67 @@ final class VoiceQueue {
         }
     }
 
+    /**
+     * Keep the offline fallback on one stable voice instead of the engine's
+     * default. The chosen name is persisted, so a service restart, a reboot or
+     * an app switch cannot silently revert to the robotic default.
+     */
+    private void applyPreferredVoice() {
+        if (tts == null) return;
+        try {
+            Set<Voice> voices = tts.getVoices();
+            if (voices == null || voices.isEmpty()) return;
+
+            if (ttsVoiceName.length() > 0) {
+                for (Voice voice : voices) {
+                    if (voice != null && ttsVoiceName.equals(voice.getName())) {
+                        tts.setVoice(voice);
+                        return;
+                    }
+                }
+            }
+
+            Voice best = null;
+            int bestScore = -1;
+            for (Voice voice : voices) {
+                if (voice == null || voice.isNetworkConnectionRequired()) continue;
+                Locale locale = voice.getLocale();
+                String language = locale == null ? "" : locale.toString().toLowerCase(Locale.UK);
+                String name = voice.getName() == null ? "" : voice.getName().toLowerCase(Locale.UK);
+                int score = 0;
+                if (language.startsWith("en_gb") || language.startsWith("en-gb")) score += 6;
+                else if (language.startsWith("en")) score += 2;
+                else continue;
+                if (name.matches(".*(male|daniel|arthur|george|ryan|oliver|brian|guy|thomas|james).*")) score += 4;
+                if (name.matches(".*(female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy).*")) score -= 5;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = voice;
+                }
+            }
+
+            if (best != null) {
+                tts.setVoice(best);
+                ttsVoiceName = best.getName();
+                try {
+                    prefs.edit().putString(PREF_TTS_VOICE, ttsVoiceName).apply();
+                } catch (Throwable ignored) {
+                    /* best effort */
+                }
+            }
+        } catch (Throwable error) {
+            Log.d(TAG, "cannot pin the device voice: " + error.getMessage());
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void releaseTts() {
         TextToSpeech engine = tts;
         tts = null;
@@ -306,10 +404,35 @@ final class VoiceQueue {
                 @Override
                 public void run() {
                     byte[] audio = null;
-                    try {
-                        audio = WorkerClient.tts(item.text);
-                    } catch (Throwable error) {
-                        Log.d(TAG, "tts unavailable: " + error.getMessage());
+                    Throwable lastError = null;
+
+                    /* Two remote attempts with the pinned voice before the device
+                       engine is touched. A single dropped packet used to reset
+                       the whole reply to the robotic system voice. */
+                    for (int attempt = 0; attempt < 2 && audio == null; attempt++) {
+                        try {
+                            audio = WorkerClient.tts(item.text, voiceId);
+                        } catch (Throwable error) {
+                            lastError = error;
+                            Log.d(TAG, "tts attempt " + (attempt + 1) + " failed: " + error.getMessage());
+                            if (attempt == 0) sleep(REMOTE_RETRY_MS);
+                        }
+                    }
+
+                    if (lastError != null && audio == null) {
+                        Log.w(TAG, "remote voice unavailable: " + lastError.getMessage());
+                    }
+
+                    /* The Worker echoes the voice id it used: pin it the first
+                       time so later sessions keep the exact same voice. */
+                    String reported = WorkerClient.lastVoiceId;
+                    if (reported != null && reported.length() > 0) {
+                        voiceId = reported;
+                        try {
+                            prefs.edit().putString(PREF_VOICE_ID, reported).apply();
+                        } catch (Throwable ignored) {
+                            /* preference writes are best effort */
+                        }
                     }
 
                     File file = null;

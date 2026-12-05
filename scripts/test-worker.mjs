@@ -42,7 +42,7 @@ export async function runWorkerTests() {
       const last = body.messages[body.messages.length - 1];
       const hasTool = body.messages.some((m) => m.role === 'tool');
 
-      if (body.model !== 'llama-3.3-70b-versatile') return groqReply('wrong model');
+      if (body.model !== 'openai/gpt-oss-120b') return groqReply('wrong model');
 
       const observed = body.messages.some((m) => m.role === 'system' && String(m.content).indexOf('Device observations') >= 0);
       if (observed) {
@@ -149,7 +149,7 @@ export async function runWorkerTests() {
     check('chat returns a reply', () => {
       assert.equal(r.status, 200);
       assert.ok(r.json.reply.length > 0);
-      assert.equal(r.json.model, 'llama-3.3-70b-versatile');
+      assert.equal(r.json.model, 'openai/gpt-oss-120b');
       assert.deepEqual(r.json.actions, []);
     });
   }
@@ -244,7 +244,68 @@ export async function runWorkerTests() {
     check('/tts rejects empty text', () => assert.equal(empty.status, 400));
   }
 
-  /* 9. missing key is a clean JSON error */
+  /* 9. the custom voice is pinned: free model first, reference_id always sent */
+  {
+    const seen = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('api.fish.audio')) {
+        seen.push({ model: init.headers.model, body: JSON.parse(init.body) });
+        return new Response(new Uint8Array([0x49, 0x44, 0x33]), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mpeg' }
+        });
+      }
+      return original(url, init);
+    };
+    const r = await post('/tts', { text: 'Good evening, Sir.', voice_id: 'voice-abc' });
+    globalThis.fetch = original;
+
+    check('/tts uses the working free model first', () => {
+      assert.equal(r.status, 200);
+      assert.equal(seen[0].model, 's3-pro-free');
+      assert.notEqual(seen[0].model, 's2.1-pro-free');
+    });
+
+    check('/tts pins the custom voice with reference_id', () => {
+      assert.equal(seen[0].body.reference_id, 'voice-abc');
+      assert.equal(r.response.headers.get('X-Jarvis-Voice-Id'), 'voice-abc');
+    });
+  }
+
+  /* 10. a broken core still returns something speakable */
+  {
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('api.groq.com')) {
+        return new Response('upstream down', { status: 503 });
+      }
+      return original(url, init);
+    };
+    const r = await post('/chat', { message: 'hello', history: [] });
+    globalThis.fetch = original;
+    check('a failed core returns a spoken reply, not silence', () => {
+      assert.equal(r.status, 503);
+      assert.equal(typeof r.json.reply, 'string');
+      assert.ok(r.json.reply.length > 0);
+      assert.equal(r.json.retryable, true);
+    });
+  }
+
+  /* 11. health endpoint for the phone's uplink check */
+  {
+    const response = await worker.fetch(new Request('https://jarvis.test/health'), env);
+    const json = await response.json();
+    check('/health reports the uplink state', () => {
+      assert.equal(response.status, 200);
+      assert.equal(json.ok, true);
+      assert.equal(json.chat, true);
+      assert.equal(json.tts, true);
+      assert.ok(json.models.length > 0);
+    });
+  }
+
+  /* 12. missing key is a clean JSON error */
   {
     const r = await post('/chat', { message: 'hi' }, { GROQ_API_KEY: undefined });
     check('missing GROQ_API_KEY is a clean error', () => {

@@ -13,7 +13,8 @@
  *   tap_text, click_node, scroll, type_text, read_screen). The client may run
  *   them and post the observations back in a second /chat call.
  *
- * POST /tts  { "text": "..." }  -> audio/mpeg (Fish Audio)
+ * POST /tts  { "text": "...", "voice_id": "..." }  -> audio/mpeg (Fish Audio)
+ * GET  /health                  -> { ok, chat, tts, voice } for the phone's uplink check
  * GET  /                        -> static assets (index.html, manifest, icons)
  *
  * Env:
@@ -28,15 +29,24 @@
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const FISH_URL = 'https://api.fish.audio/v1/tts';
 
-/* Conversation quality first: the 70B model follows the tool schema reliably.
-   Fallbacks keep voice replies alive if the big model is rate limited. */
-const DEFAULT_MODEL = 'llama-3.3-70b-versatile';
-const MODEL_FALLBACKS = ['llama-3.1-8b-instant', 'openai/gpt-oss-120b'];
+/* The live uplink answers on openai/gpt-oss-120b: the two Llama models in this
+   account's history are no longer served, and placing them first made every
+   turn spend two failed upstream calls before the real answer — slow enough on
+   mobile that the phone gave up and said it could not reach the core. The
+   gpt-oss model leads, with the Llama models kept as fallbacks for accounts
+   where they still answer. GROQ_MODEL still overrides everything. */
+const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+const MODEL_FALLBACKS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 
-/* Fish Audio takes the model as a request header. s2-pro first, then s1, then
-   the free developer tier model — paid models answer 402 on accounts without
-   credit, and the client falls back to the device voice only if all fail. */
-const FISH_MODELS = ['s2-pro', 's1', 's2.1-pro-free'];
+/* Fish Audio takes the model as a request header.
+
+   s2.1-pro-free was switched off on 30 November 2026: a request that still
+   names it is served and billed as the paid s2.1-pro, so an account without
+   credit gets a 402 on every sentence and the phone drops to the robotic
+   system voice. The free developer model is now s3-pro-free (the same model as
+   s3-pro at $0); the cloned voice is unchanged because the voice is selected
+   with reference_id, not with the model header. */
+const FISH_MODELS = ['s3-pro-free', 's3-pro', 's2.1-pro'];
 
 const MAX_TOKENS = 1024;
 const MAX_ROUNDS = 4;
@@ -64,9 +74,13 @@ const TOOL_GUIDE =
   "the source in passing. Call save_memory when the user says 'remember that', shares a preference, a personal " +
   "detail, a project or a standing instruction; store one short self-contained fact per call. Call recall_memory " +
   "when the user asks what you remember. " +
-  "You can also control the phone: open_app, navigate, tap_text, click_node, scroll, type_text and read_screen. " +
-  "Use read_screen before answering questions about what is on screen. After a device action, confirm briefly " +
-  "what you did; never claim a tap or a launch succeeded unless the tool result says so.";
+  "You have full control of Sir's phone: open_app, navigate, tap_text, click_node, scroll, type_text, " +
+  "read_screen, open_url, call_contact, send_sms, set_setting, media_control, read_notifications and " +
+  "dismiss_notifications. Use read_screen before answering questions about what is on screen and " +
+  "read_notifications for 'any messages?'. For 'call Sam' use call_contact with the name; for 'text Sam " +
+  "that I am late' use send_sms with the contact name and the exact message. For 'turn on the torch' or " +
+  "'volume 20' use set_setting. After a device action, confirm briefly what you did; never claim a tap, a " +
+  "call, a message or a launch succeeded unless the tool result says so.";
 
 function systemPrompt(memories) {
   let prompt = PERSONA + ' ' + TOOL_GUIDE;
@@ -81,15 +95,32 @@ function systemPrompt(memories) {
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Jarvis-Voice-Id',
   'Access-Control-Max-Age': '86400'
 };
 
 function json(body, status) {
   return new Response(JSON.stringify(body), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, CORS)
+    headers: Object.assign(
+      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      CORS
+    )
   });
+}
+
+/** Never let the phone see a non-JSON body: it would report a dead core. */
+function failure(request, error) {
+  const message = clean(error && error.message ? error.message : error, 300);
+  return json(
+    {
+      reply: 'Sir, my core hit an internal fault and I am resetting the uplink. Please ask me again.',
+      detail: message,
+      actions: [],
+      retryable: true
+    },
+    503
+  );
 }
 
 /* Spoken text: strip formatting, keep the whole answer. */
@@ -113,7 +144,22 @@ function sanitiseHistory(history) {
 
 /* ---------------- tools ---------------- */
 
-const DEVICE_TOOLS = ['open_app', 'navigate', 'tap_text', 'click_node', 'scroll', 'type_text', 'read_screen'];
+const DEVICE_TOOLS = [
+  'open_app',
+  'navigate',
+  'tap_text',
+  'click_node',
+  'scroll',
+  'type_text',
+  'read_screen',
+  'open_url',
+  'call_contact',
+  'send_sms',
+  'set_setting',
+  'media_control',
+  'read_notifications',
+  'dismiss_notifications'
+];
 
 const TOOLS = [
   {
@@ -235,6 +281,106 @@ const TOOLS = [
     function: {
       name: 'read_screen',
       description: 'Read the visible text of the current screen so you can answer questions about it.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_url',
+      description: 'Open a web address, map, search or app deep link in the browser or matching app.',
+      parameters: {
+        type: 'object',
+        properties: { url: { type: 'string', description: 'An https:// address or a deep link.' } },
+        required: ['url']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'call_contact',
+      description: 'Place a phone call to a contact by name, or to a number.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Contact name as the user said it.' },
+          number: { type: 'string', description: 'Phone number, if the user gave one.' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_sms',
+      description: 'Send a text message to a contact name or a phone number.',
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Contact name or phone number.' },
+          message: { type: 'string', description: 'The message body.' }
+        },
+        required: ['to', 'message']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_setting',
+      description:
+        'Change a device setting: brightness, media volume, ringer mode, flashlight, do not disturb, Wi-Fi, Bluetooth, aeroplane mode or screen timeout.',
+      parameters: {
+        type: 'object',
+        properties: {
+          setting: {
+            type: 'string',
+            enum: [
+              'brightness',
+              'volume',
+              'ringer',
+              'flashlight',
+              'dnd',
+              'wifi',
+              'bluetooth',
+              'airplane',
+              'screen_timeout'
+            ]
+          },
+          value: { type: 'string', description: 'on/off, silent/vibrate/normal, or 0-100.' }
+        },
+        required: ['setting', 'value']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'media_control',
+      description: 'Control media playback in the current music or video app.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['play', 'pause', 'toggle', 'next', 'previous', 'stop'] }
+        },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_notifications',
+      description: 'Read the notifications currently on the phone, including messages and app alerts.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dismiss_notifications',
+      description: 'Clear the notifications currently on the phone.',
       parameters: { type: 'object', properties: {} }
     }
   }
@@ -456,33 +602,54 @@ function modelQueue(env) {
   return queue.filter((m, i) => queue.indexOf(m) === i);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function callGroq(env, payload) {
   const url = (env && env.GROQ_BASE_URL) || GROQ_URL;
-  let upstream;
-  try {
-    upstream = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + env.GROQ_API_KEY
-      },
-      body: JSON.stringify(payload)
-    });
-  } catch (e) {
-    return { ok: false, status: 0, detail: 'network' };
+  let last = { ok: false, status: 0, detail: 'network' };
+
+  /* One retry absorbs a transient Groq 429/5xx without making the phone wait
+     for a whole model fallback. The phone also retries the whole /chat call. */
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let upstream;
+    try {
+      upstream = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + env.GROQ_API_KEY
+        },
+        body: JSON.stringify(payload)
+      });
+    } catch (e) {
+      last = { ok: false, status: 0, detail: 'network' };
+      if (attempt === 0) {
+        await sleep(350);
+        continue;
+      }
+      return last;
+    }
+
+    if (!upstream.ok) {
+      const detail = await upstream.text().catch(() => '');
+      last = { ok: false, status: upstream.status, detail: detail.slice(0, 500) };
+      const retryable = upstream.status === 429 || upstream.status >= 500;
+      if (retryable && attempt === 0) {
+        await sleep(upstream.status === 429 ? 700 : 350);
+        continue;
+      }
+      return last;
+    }
+
+    try {
+      const data = await upstream.json();
+      return { ok: true, status: 200, data };
+    } catch (e) {
+      return { ok: false, status: 502, detail: 'unreadable upstream body' };
+    }
   }
 
-  if (!upstream.ok) {
-    const detail = await upstream.text().catch(() => '');
-    return { ok: false, status: upstream.status, detail: detail.slice(0, 500) };
-  }
-
-  try {
-    const data = await upstream.json();
-    return { ok: true, status: 200, data };
-  } catch (e) {
-    return { ok: false, status: 502, detail: 'unreadable upstream body' };
-  }
+  return last;
 }
 
 /**
@@ -623,14 +790,27 @@ async function handleChat(request, env) {
     if (!retryable) break;
   }
 
+  /* Every model failed. Still answer with something speakable and tell the
+     phone the failure is retryable, so it retries the turn instead of saying
+     "I could not reach my core". */
+  const rateLimited = last.status === 429;
+  const offline = last.status === 0;
+  const spoken = offline
+    ? 'Sir, my uplink to the core dropped. Give me a moment and ask again.'
+    : rateLimited
+      ? 'Sir, the core is rate limiting me. Ask again in a moment.'
+      : 'Sir, the core rejected my request (' + last.status + '). Please try again.';
+
   return json(
     {
-      reply: 'Sir, the core rejected my request (' + last.status + ').',
+      reply: spoken,
       detail: last.detail,
       model: last.model,
-      actions: []
+      actions: [],
+      retryable: true,
+      status: last.status
     },
-    502
+    503
   );
 }
 
@@ -652,13 +832,19 @@ async function handleTts(request, env) {
     return json({ error: 'FISH_API_KEY is not configured on this Worker.' }, 500);
   }
 
+  /* The voice is locked here, not on the phone: the Worker's FISH_MODEL_ID is
+     used unless the phone pins one explicitly, and it is always sent as
+     reference_id so every sentence is the same custom voice. */
+  const voiceId =
+    clean((payload && payload.voice_id) || request.headers.get('X-Jarvis-Voice-Id') || (env && env.FISH_MODEL_ID), 120);
+
   const body = {
     text,
     format: 'mp3',
     mp3_bitrate: 64,
     chunk_length: 120
   };
-  if (env.FISH_MODEL_ID) body.reference_id = env.FISH_MODEL_ID;
+  if (voiceId) body.reference_id = voiceId;
 
   const models = [];
   if (env.FISH_MODEL) models.push(env.FISH_MODEL);
@@ -669,47 +855,65 @@ async function handleTts(request, env) {
   let lastDetail = '';
 
   for (const model of queue) {
-    let upstream;
-    try {
-      upstream = await fetch(FISH_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + env.FISH_API_KEY,
-          'Content-Type': 'application/json',
-          model
-        },
-        body: JSON.stringify(body)
-      });
-    } catch (e) {
-      return json({ error: 'Cannot reach Fish Audio.', detail: 'network' }, 502);
-    }
-
-    if (upstream.ok) {
-      const type = upstream.headers.get('Content-Type') || 'audio/mpeg';
-      return new Response(upstream.body, {
-        status: 200,
-        headers: Object.assign(
-          {
-            'Content-Type': type.indexOf('audio') === 0 ? type : 'audio/mpeg',
-            'Cache-Control': 'no-store',
-            'X-Jarvis-Voice-Model': model
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let upstream;
+      try {
+        upstream = await fetch(FISH_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + env.FISH_API_KEY,
+            'Content-Type': 'application/json',
+            model
           },
-          CORS
-        )
-      });
+          body: JSON.stringify(body)
+        });
+      } catch (e) {
+        lastStatus = 0;
+        lastDetail = 'network';
+        continue;
+      }
+
+      if (upstream.ok) {
+        const type = upstream.headers.get('Content-Type') || 'audio/mpeg';
+        return new Response(upstream.body, {
+          status: 200,
+          headers: Object.assign(
+            {
+              'Content-Type': type.indexOf('audio') === 0 ? type : 'audio/mpeg',
+              'Cache-Control': 'no-store',
+              'X-Jarvis-Voice-Model': model,
+              'X-Jarvis-Voice-Id': voiceId || ''
+            },
+            CORS
+          )
+        });
+      }
+
+      lastStatus = upstream.status;
+      lastDetail = (await upstream.text().catch(() => '')).slice(0, 300);
+
+      /* 401 is a bad key for every model; 400 is a bad voice id: stop here so
+         the phone can report the real reason instead of cycling models. */
+      if (upstream.status === 401 || upstream.status === 400) break;
+
+      /* 429/5xx deserve one immediate retry on the same model. */
+      if ((upstream.status === 429 || upstream.status >= 500) && attempt === 0) {
+        await sleep(upstream.status === 429 ? 600 : 300);
+        continue;
+      }
+      break;
     }
 
-    lastStatus = upstream.status;
-    lastDetail = (await upstream.text().catch(() => '')).slice(0, 300);
-
-    if (upstream.status === 401) break;
+    if (lastStatus === 401 || lastStatus === 400) break;
   }
 
   return json(
     {
       error: 'Fish Audio rejected the request.',
       status: lastStatus,
-      detail: lastDetail
+      detail: lastDetail,
+      voice_id: voiceId || '',
+      retryable: lastStatus === 429 || lastStatus === 0 || lastStatus >= 500
     },
     502
   );
@@ -723,22 +927,41 @@ export default {
 
     const url = new URL(request.url);
     const isTts = /\/tts\/?$/.test(url.pathname);
+    const isHealth = /\/health\/?$/.test(url.pathname);
 
-    if (isTts && request.method === 'POST') {
-      return handleTts(request, env);
-    }
-
-    if (request.method === 'GET' || request.method === 'HEAD') {
-      if (!env || !env.ASSETS) {
-        return json({ reply: 'Sir, my static assets are not bound to this Worker.' }, 500);
+    /* Never let an unexpected exception reach the phone as a Cloudflare HTML
+       error page: the APK only understands JSON and would report a dead core. */
+    try {
+      if (isHealth) {
+        return json({
+          ok: true,
+          chat: !!(env && env.GROQ_API_KEY),
+          tts: !!(env && env.FISH_API_KEY),
+          voice: (env && env.FISH_MODEL_ID) || '',
+          models: modelQueue(env),
+          tts_models: FISH_MODELS,
+          time: new Date().toISOString()
+        });
       }
-      return env.ASSETS.fetch(request);
-    }
 
-    if (request.method !== 'POST') {
-      return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
-    }
+      if (isTts && request.method === 'POST') {
+        return handleTts(request, env);
+      }
 
-    return handleChat(request, env);
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        if (!env || !env.ASSETS) {
+          return json({ reply: 'Sir, my static assets are not bound to this Worker.' }, 500);
+        }
+        return env.ASSETS.fetch(request);
+      }
+
+      if (request.method !== 'POST') {
+        return json({ reply: 'Sir, this uplink only accepts POST requests.' }, 405);
+      }
+
+      return await handleChat(request, env);
+    } catch (error) {
+      return failure(request, error);
+    }
   }
 };

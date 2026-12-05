@@ -84,6 +84,12 @@ check('index.html keeps the Worker URL and TTS route', () => {
   if (!html.includes("request('/chat'")) throw new Error('no /chat call');
 });
 
+check('browser voice choice is persisted across restarts', () => {
+  for (const token of ['jarvis.voice.v1', 'ensureVoices', 'saveVoice', 'loadSavedVoice']) {
+    if (!html.includes(token)) throw new Error('missing ' + token);
+  }
+});
+
 check('index.html keeps 20 turns of history', () => {
   if (!/MAX_HISTORY_TURNS\s*=\s*20/.test(html)) throw new Error('history cap missing');
   if (!html.includes('jarvis.history.v1')) throw new Error('history key missing');
@@ -214,6 +220,88 @@ check('manifest declares the overlay, services and permissions', () => {
   ];
   for (const token of required) {
     if (!manifest.includes(token)) throw new Error('manifest missing ' + token);
+  }
+});
+
+check('manifest grants full device control', () => {
+  const manifest = readFileSync(join(nativeDir, 'AndroidManifest.xml'), 'utf8');
+  const required = [
+    'CALL_PHONE',
+    'SEND_SMS',
+    'READ_CONTACTS',
+    'WRITE_SETTINGS',
+    'ACCESS_NOTIFICATION_POLICY',
+    'BIND_NOTIFICATION_LISTENER_SERVICE',
+    'JarvisNotificationService',
+    'NotificationListenerService',
+    'ACCESS_NETWORK_STATE'
+  ];
+  for (const token of required) {
+    if (!manifest.includes(token)) throw new Error('manifest missing ' + token);
+  }
+  if (!manifest.includes('smsto')) throw new Error('manifest cannot see a messaging app');
+});
+
+check('device control implements calls, texts, settings and notifications', () => {
+  const control = readFileSync(join(nativeDir, 'DeviceControl.java'), 'utf8');
+  const required = [
+    'ACTION_CALL',
+    'sendTextMessage',
+    'ContactsContract',
+    'setStreamVolume',
+    'setRingerMode',
+    'setTorchMode',
+    'dispatchMediaKeyEvent',
+    'JarvisNotificationService.read',
+    'canWriteSettings'
+  ];
+  for (const token of required) {
+    if (!control.includes(token)) throw new Error('DeviceControl missing ' + token);
+  }
+  const access = readFileSync(join(nativeDir, 'JarvisAccessibilityService.java'), 'utf8');
+  if (!access.includes('DeviceControl.execute')) throw new Error('accessibility router does not delegate');
+});
+
+check('notification listener is a real listener service', () => {
+  const notification = readFileSync(join(nativeDir, 'JarvisNotificationService.java'), 'utf8');
+  for (const token of ['extends NotificationListenerService', 'onNotificationPosted', 'cancelAllNotifications']) {
+    if (!notification.includes(token)) throw new Error('notification service missing ' + token);
+  }
+});
+
+check('worker pins the custom voice and offers a health check', () => {
+  const worker = readFileSync(join(root, 'worker.js'), 'utf8');
+  for (const token of ['s3-pro-free', 'reference_id', 'voice_id', 'X-Jarvis-Voice-Id', '/health', 'retryable']) {
+    if (!worker.includes(token)) throw new Error('worker missing ' + token);
+  }
+  if (/FISH_MODELS\s*=\s*\[[^\]]*s2\.1-pro-free/.test(worker)) {
+    throw new Error('worker still asks for the retired free model');
+  }
+});
+
+check('worker exposes the full device toolset', () => {
+  const worker = readFileSync(join(root, 'worker.js'), 'utf8');
+  for (const tool of [
+    'call_contact',
+    'send_sms',
+    'open_url',
+    'set_setting',
+    'media_control',
+    'read_notifications',
+    'dismiss_notifications'
+  ]) {
+    if (!worker.includes("name: '" + tool + "'")) throw new Error('worker missing tool ' + tool);
+  }
+});
+
+check('chat client retries and never drops the pinned voice', () => {
+  const client = readFileSync(join(nativeDir, 'WorkerClient.java'), 'utf8');
+  for (const token of ['CHAT_ATTEMPTS', 'Retryable', 'X-Jarvis-Voice-Id', 'voice_id', 'lastVoiceId']) {
+    if (!client.includes(token)) throw new Error('WorkerClient missing ' + token);
+  }
+  const voice = readFileSync(join(nativeDir, 'VoiceQueue.java'), 'utf8');
+  for (const token of ['PREF_VOICE_ID', 'PREF_TTS_VOICE', 'applyPreferredVoice', 'WorkerClient.tts(item.text, voiceId)']) {
+    if (!voice.includes(token)) throw new Error('VoiceQueue missing ' + token);
   }
 });
 

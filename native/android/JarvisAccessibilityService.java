@@ -161,6 +161,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         try {
+            /* Calls, texts, links, settings, media and notifications do not need
+               the accessibility tree; they live in their own native helper. */
+            if (DeviceControl.handles(type)) {
+                return DeviceControl.execute(context, action, observation);
+            }
             if ("open_app".equals(type)) {
                 return openApp(context, action, observation);
             }

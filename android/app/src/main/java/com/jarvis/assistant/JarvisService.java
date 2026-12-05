@@ -147,6 +147,8 @@ public class JarvisService extends Service {
         registerScreenReceiver();
 
         voice = new VoiceQueue(this);
+        /* Restore the pinned custom voice on every service start. */
+        voice.setVoiceId(prefs.getString(VoiceQueue.PREF_VOICE_ID, ""));
         voice.setListener(new VoiceQueue.Listener() {
             @Override
             public void onIdle() {
@@ -464,7 +466,7 @@ public class JarvisService extends Service {
                 }
 
                 if (reply.length() == 0) {
-                    reply = "I could not reach my core, Sir.";
+                    reply = "Sir, my core sent an empty answer. Please ask me again.";
                 }
 
                 remember("assistant", reply);
@@ -482,7 +484,7 @@ public class JarvisService extends Service {
                 if (!conversationActive) return;
                 applyPhase(OrbOverlayView.PHASE_SPEAKING);
                 if (voice != null) {
-                    voice.speak("I could not reach my core, Sir.");
+                    voice.speak(spokenFailure(detail));
                 } else {
                     finishConversation("Standing by, Sir.");
                 }
@@ -495,11 +497,36 @@ public class JarvisService extends Service {
         for (int i = 0; i < actions.length(); i++) {
             JSONObject action = actions.optJSONObject(i);
             if (action == null) continue;
-            if ("read_screen".equals(action.optString("type"))) {
+            String type = action.optString("type");
+            /* Only these actions produce text the model must read back before
+               it can answer; calls, texts and settings are fire-and-confirm. */
+            if ("read_screen".equals(type) || "read_notifications".equals(type)) {
                 return results.length() > 0;
             }
         }
         return false;
+    }
+
+    /** A truthful, short failure line instead of one generic connection error. */
+    private static String spokenFailure(String detail) {
+        String lower = detail == null ? "" : detail.toLowerCase(Locale.UK);
+        if (lower.contains("network")
+                || lower.contains("timeout")
+                || lower.contains("resolve")
+                || lower.contains("connect")
+                || lower.contains("socket")
+                || lower.contains("unreachable")
+                || lower.contains("ssl")
+                || lower.contains("offline")) {
+            return "My uplink to the core is down, Sir. Check the connection and ask again.";
+        }
+        if (lower.contains("401") || lower.contains("403")) {
+            return "Sir, the core rejected my credentials. Check the Worker keys.";
+        }
+        if (lower.contains("429")) {
+            return "Sir, the core is rate limiting me. Ask again in a moment.";
+        }
+        return "Sir, my core is unreachable right now. Ask me again in a moment.";
     }
 
     private void finishConversation(String goodbye) {

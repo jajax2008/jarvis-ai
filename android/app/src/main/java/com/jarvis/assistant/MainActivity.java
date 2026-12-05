@@ -81,6 +81,8 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFS = "jarvis";
     private static final String PREF_OVERLAY_ASKED = "overlay_asked";
     private static final String PREF_ACCESSIBILITY_ASKED = "accessibility_asked";
+    private static final String PREF_WRITE_SETTINGS_ASKED = "write_settings_asked";
+    private static final String PREF_NOTIFICATIONS_ASKED = "notifications_asked";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -93,6 +95,8 @@ public class MainActivity extends BridgeActivity {
         requestRuntimePermissions();
         requestOverlayPermission();
         promptForAccessibility();
+        requestWriteSettings();
+        requestNotificationAccess();
         startJarvisService();
     }
 
@@ -197,13 +201,44 @@ public class MainActivity extends BridgeActivity {
 
     private void requestRuntimePermissions() {
         List<String> missing = new ArrayList<>();
-        if (!isGranted(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && !isGranted(Manifest.permission.POST_NOTIFICATIONS)) {
-            missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        addPermission(missing, Manifest.permission.RECORD_AUDIO);
+        addPermission(missing, Manifest.permission.CALL_PHONE);
+        addPermission(missing, Manifest.permission.SEND_SMS);
+        addPermission(missing, Manifest.permission.READ_CONTACTS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            addPermission(missing, Manifest.permission.POST_NOTIFICATIONS);
         }
         if (missing.isEmpty()) return;
         ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQUEST_PERMISSIONS);
+    }
+
+    private void addPermission(List<String> missing, String permission) {
+        if (!isGranted(permission)) missing.add(permission);
+    }
+
+    /** WRITE_SETTINGS is an app-op switch, not a runtime permission. */
+    private void requestWriteSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            if (Settings.System.canWrite(this)) return;
+        } catch (Throwable error) {
+            return;
+        }
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(PREF_WRITE_SETTINGS_ASKED, false)) return;
+        prefs.edit().putBoolean(PREF_WRITE_SETTINGS_ASKED, true).apply();
+        DeviceControl.openWriteSettings(this);
+    }
+
+    /** The notification shade is readable only after this explicit grant. */
+    private void requestNotificationAccess() {
+        if (JarvisNotificationService.isEnabled(this)) return;
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(PREF_NOTIFICATIONS_ASKED, false)) return;
+        prefs.edit().putBoolean(PREF_NOTIFICATIONS_ASKED, true).apply();
+        JarvisNotificationService.openSettings(this);
     }
 
     private void requestOverlayPermission() {
@@ -326,6 +361,48 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void openAccessibilitySettings() {
             JarvisAccessibilityService.openSettings(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean hasNotificationAccess() {
+            return JarvisNotificationService.isEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            JarvisNotificationService.openSettings(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean hasWriteSettings() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+            try {
+                return Settings.System.canWrite(MainActivity.this);
+            } catch (Throwable error) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void openWriteSettings() {
+            DeviceControl.openWriteSettings(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestFullControl() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!JarvisAccessibilityService.isEnabled(MainActivity.this)) {
+                        JarvisAccessibilityService.openSettings(MainActivity.this);
+                    } else if (!JarvisNotificationService.isEnabled(MainActivity.this)) {
+                        JarvisNotificationService.openSettings(MainActivity.this);
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                            && !Settings.System.canWrite(MainActivity.this)) {
+                        DeviceControl.openWriteSettings(MainActivity.this);
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

@@ -79,7 +79,9 @@ jobs:
           import sys
           raw = open('apk-check/AndroidManifest.xml','rb').read().decode('utf-16-le', errors='ignore')
           required = ['RECORD_AUDIO','FOREGROUND_SERVICE_MICROPHONE','SYSTEM_ALERT_WINDOW',
-                      'BIND_ACCESSIBILITY_SERVICE','JarvisService','JarvisAccessibilityService']
+                      'BIND_ACCESSIBILITY_SERVICE','JarvisService','JarvisAccessibilityService',
+                      'JarvisNotificationService','CALL_PHONE','SEND_SMS','WRITE_SETTINGS',
+                      'BIND_NOTIFICATION_LISTENER_SERVICE']
           missing = [k for k in required if k not in raw]
           if missing:
               print('manifest is missing: ' + ', '.join(missing))

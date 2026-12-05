@@ -28,6 +28,8 @@ const JAVA_SOURCES = [
   'MainActivity.java',
   'JarvisService.java',
   'JarvisAccessibilityService.java',
+  'JarvisNotificationService.java',
+  'DeviceControl.java',
   'SpeechListener.java',
   'VoiceQueue.java',
   'OrbOverlayView.java',

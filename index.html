@@ -269,6 +269,8 @@
   var SILENCE_MS = 12000;
   var MAX_HISTORY_TURNS = 20;
   var HISTORY_KEY = 'jarvis.history.v1';
+  var VOICE_KEY = 'jarvis.voice.v1';
+  var CONTROL_ASKED_KEY = 'jarvis.control.v1';
   var BRIDGE = window.JarvisBridge || null;
 
   var BODY = document.body;
@@ -285,6 +287,7 @@
 
     ctx: null,
     voices: [],
+    voice: null,
     audio: null,
     audioUrl: '',
     audioQueue: [],
@@ -428,8 +431,38 @@
     } catch (e) { state.voices = []; }
   }
 
+  function loadSavedVoice() {
+    try {
+      var raw = localStorage.getItem(VOICE_KEY);
+      state.voice = raw ? JSON.parse(raw) : null;
+    } catch (e) { state.voice = null; }
+    if (!state.voice || typeof state.voice !== 'object') state.voice = null;
+  }
+
+  function saveVoice(voice) {
+    if (!voice) return;
+    state.voice = { uri: voice.voiceURI || '', name: voice.name || '', lang: voice.lang || '' };
+    try { localStorage.setItem(VOICE_KEY, JSON.stringify(state.voice)); } catch (e) { /* quota */ }
+  }
+
+  /*
+   * The old picker chose a fresh voice on every call. On a cold start the
+   * browser's voice list is empty for a moment, so the first line after a
+   * restart was spoken by the default robotic engine; switching apps could do
+   * the same. The choice is now persisted and reused by URI, then by name.
+   */
   function pickVoice() {
     if (!state.voices.length) loadVoices();
+
+    var saved = state.voice;
+    if (saved) {
+      for (var s = 0; s < state.voices.length; s++) {
+        var candidate = state.voices[s];
+        if (saved.uri && candidate.voiceURI === saved.uri) return candidate;
+        if (saved.name && candidate.name === saved.name) return candidate;
+      }
+    }
+
     var best = null;
     var bestScore = -1;
     for (var i = 0; i < state.voices.length; i++) {
@@ -444,28 +477,54 @@
       if (/female|samantha|karen|serena|susan|victoria|zira|tessa|kate|fiona|moira|amy/.test(name)) score -= 5;
       if (score > bestScore) { bestScore = score; best = voice; }
     }
+    if (best) saveVoice(best);
     return best;
   }
 
-  function speakSynthesis(text) {
+  /** Wait (briefly) for the engine to publish its voice list. */
+  function ensureVoices() {
+    loadVoices();
+    if (state.voices.length || !window.speechSynthesis) return Promise.resolve();
+
     return new Promise(function (resolve) {
       var synth = window.speechSynthesis;
-      if (!synth) { resolve(); return; }
       var done = false;
-      var finish = function () { if (done) return; done = true; resolve(); };
-      try {
-        var utterance = new SpeechSynthesisUtterance(text);
-        var voice = pickVoice();
-        if (voice) utterance.voice = voice;
-        utterance.lang = voice && voice.lang ? voice.lang : 'en-GB';
-        utterance.rate = 0.98;
-        utterance.pitch = 0.82;
-        utterance.onend = finish;
-        utterance.onerror = finish;
-        synth.speak(utterance);
-      } catch (e) {
-        finish();
-      }
+      var finish = function () {
+        if (done) return;
+        done = true;
+        try { synth.removeEventListener('voiceschanged', onChanged); } catch (e) { /* ignore */ }
+        clearTimeout(timer);
+        loadVoices();
+        resolve();
+      };
+      var onChanged = function () { loadVoices(); if (state.voices.length) finish(); };
+      var timer = setTimeout(finish, 1500);
+      try { synth.addEventListener('voiceschanged', onChanged); } catch (e) { finish(); }
+    });
+  }
+
+  function speakSynthesis(text) {
+    return ensureVoices().then(function () {
+      return new Promise(function (resolve) {
+        var synth = window.speechSynthesis;
+        if (!synth) { resolve(); return; }
+        var done = false;
+        var finish = function () { if (done) return; done = true; resolve(); };
+        try {
+          synth.cancel();
+          var utterance = new SpeechSynthesisUtterance(text);
+          var voice = pickVoice();
+          if (voice) utterance.voice = voice;
+          utterance.lang = voice && voice.lang ? voice.lang : 'en-GB';
+          utterance.rate = 0.98;
+          utterance.pitch = 0.82;
+          utterance.onend = finish;
+          utterance.onerror = finish;
+          synth.speak(utterance);
+        } catch (e) {
+          finish();
+        }
+      });
     });
   }
 
@@ -759,6 +818,36 @@
     }
   }
 
+  /**
+   * One /chat call with a retry on a dropped connection. When the Worker already
+   * returned a speakable reply (rate limit, core fault), that reply is used
+   * instead of inventing a connection failure.
+   */
+  function askCore(text, attempt) {
+    var payload = { message: text, history: state.history };
+    return request('/chat', payload, 60000).then(function (response) {
+      return response.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+        if (!response.ok) {
+          if (data && typeof data.reply === 'string' && data.reply.trim()) {
+            data.degraded = true;
+            return data;
+          }
+          throw new Error('/chat HTTP ' + response.status);
+        }
+        if (!data || typeof data !== 'object' || !data.reply) throw new Error('/chat response missing reply');
+        return data;
+      });
+    })['catch'](function (error) {
+      if (attempt > 0) {
+        return new Promise(function (resolve) { setTimeout(resolve, 600 * attempt); })
+          .then(function () { return askCore(text, attempt - 1); });
+      }
+      throw error;
+    });
+  }
+
   /** One turn: ask the Worker, run any device actions, speak the answer. */
   function handleCommand(text) {
     state.busy = true;
@@ -766,16 +855,7 @@
     stopCommandRecognition();
     clearSilence();
 
-    var payload = { message: text, history: state.history };
-    request('/chat', payload, 60000).then(function (response) {
-      return response.text().then(function (raw) {
-        var data = null;
-        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
-        if (!response.ok) throw new Error('/chat HTTP ' + response.status);
-        if (!data || typeof data !== 'object' || !data.reply) throw new Error('/chat response missing reply');
-        return data;
-      });
-    }).then(function (data) {
+    askCore(text, 2).then(function (data) {
       var reply = String(data.reply || '').trim();
       var actions = Array.isArray(data.actions) ? data.actions : [];
 
@@ -797,7 +877,11 @@
     })['catch'](function (error) {
       log('chat failed: ' + (error && error.message ? error.message : 'unknown'));
       state.busy = false;
-      speakReply('I could not reach my core, Sir.').then(function () {
+      var offline = navigator.onLine === false;
+      var line = offline
+        ? 'I cannot reach the network, Sir. Check the connection and ask again.'
+        : 'My core is unreachable right now, Sir. Ask me again in a moment.';
+      speakReply(line).then(function () {
         if (state.inConversation) { armSilence(); startCommandRecognition(); }
       });
     });
@@ -869,6 +953,15 @@
       if (BRIDGE.isAccessibilityEnabled && !BRIDGE.isAccessibilityEnabled() && BRIDGE.openAccessibilitySettings) {
         try { BRIDGE.openAccessibilitySettings(); } catch (e) { /* ignore */ }
       }
+
+      /* One guided pass through the extra switches (notifications, settings)
+         the first time the app is opened, never on every tap. */
+      try {
+        if (BRIDGE.requestFullControl && !localStorage.getItem(CONTROL_ASKED_KEY)) {
+          localStorage.setItem(CONTROL_ASKED_KEY, '1');
+          BRIDGE.requestFullControl();
+        }
+      } catch (e) { /* storage blocked */ }
       state.running = true;
       phase('idle');
       return;
@@ -901,7 +994,12 @@
   /* ================= boot ================= */
 
   loadHistory();
+  loadSavedVoice();
   loadVoices();
+  if (!state.voice) {
+    /* Persist the first sensible voice as soon as the engine publishes it. */
+    ensureVoices().then(function () { pickVoice(); });
+  }
   if (window.speechSynthesis) {
     try { window.speechSynthesis.onvoiceschanged = loadVoices; } catch (e) { /* ignore */ }
   }
