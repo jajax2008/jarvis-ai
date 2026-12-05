@@ -455,7 +455,7 @@
    * The old picker chose a fresh voice on every call. On a cold start the
    * browser's voice list is empty for a moment, so the first line after a
    * restart was spoken by the default robotic engine; switching apps could do
-   * the same. The choice is now persisted and reused by URI, then by name.
+   * the same. The choice is now persisted and reused by URI, then by names.
    */
   function pickVoice() {
     if (!state.voices.length) loadVoices();
