@@ -38,8 +38,18 @@ import java.nio.charset.StandardCharsets;
  */
 final class WorkerClient {
 
-    /** Same uplink the web shell uses. */
-    static final String BASE = "https://jarvis-brain.jasper-esclamado02.workers.dev";
+    /**
+     * Primary standalone core, then the previous Worker as a hot fallback.
+     * Both expose the same /chat, /tts and /health contract, so a paused or
+     * not-yet-deployed primary host must never become "my core is unreachable".
+     */
+    static final String[] BASE_URLS = {
+            "https://jarvis-ai-worker.jasper-esclamado02.workers.dev",
+            "https://jarvis-brain.jasper-esclamado02.workers.dev"
+    };
+
+    /** The primary uplink; kept for logs and older references. */
+    static final String BASE = BASE_URLS[0];
 
     interface Callback {
         void onResult(JSONObject value);
@@ -75,23 +85,30 @@ final class WorkerClient {
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
         IOException last = null;
 
-        for (int attempt = 0; attempt < CHAT_ATTEMPTS; attempt++) {
-            try {
-                return chatOnce(body);
-            } catch (Retryable error) {
-                last = error;
-                Log.d(TAG, "chat attempt " + (attempt + 1) + " failed: " + error.getMessage());
-                if (attempt < CHAT_ATTEMPTS - 1) sleep(450L * (attempt + 1));
-            } catch (IOException error) {
-                throw error;
+        for (int host = 0; host < BASE_URLS.length; host++) {
+            for (int attempt = 0; attempt < CHAT_ATTEMPTS; attempt++) {
+                try {
+                    return chatOnce(body, BASE_URLS[host]);
+                } catch (Retryable error) {
+                    last = error;
+                    Log.d(TAG, "chat " + BASE_URLS[host] + " attempt " + (attempt + 1) + " failed: " + error.getMessage());
+                    if (attempt < CHAT_ATTEMPTS - 1) sleep(450L * (attempt + 1));
+                } catch (IOException error) {
+                    /* A real HTTP answer (400, 401, ...) from the brain: do not
+                       hide it behind a second host, surface it to the service. */
+                    throw error;
+                }
+            }
+            if (host + 1 < BASE_URLS.length) {
+                Log.w(TAG, "chat uplink " + BASE_URLS[host] + " unavailable, trying the fallback");
             }
         }
 
         throw last != null ? last : new IOException("network");
     }
 
-    private static JSONObject chatOnce(byte[] body) throws IOException {
-        HttpURLConnection connection = open("/chat", "POST");
+    private static JSONObject chatOnce(byte[] body, String base) throws IOException {
+        HttpURLConnection connection = open(base + "/chat", "POST");
         connection.setConnectTimeout(10000);
         connection.setReadTimeout(CHAT_TIMEOUT_MS);
         connection.setRequestProperty("Content-Type", "application/json;charset=UTF-8");
@@ -129,7 +146,7 @@ final class WorkerClient {
 
             String detail = data == null ? "" : data.optString("detail", data.optString("error", ""));
             String message = "/chat HTTP " + status + (detail.length() > 0 ? ": " + detail : "");
-            if (status == 429 || status >= 500) throw new Retryable(message);
+            if (status == 404 || status == 429 || status >= 500) throw new Retryable(message);
             throw new IOException(message);
         } finally {
             connection.disconnect();
@@ -149,21 +166,28 @@ final class WorkerClient {
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
         IOException last = null;
 
-        for (int attempt = 0; attempt < TTS_ATTEMPTS; attempt++) {
-            try {
-                return ttsOnce(body, voiceId);
-            } catch (Retryable error) {
-                last = error;
-                Log.d(TAG, "tts attempt " + (attempt + 1) + " failed: " + error.getMessage());
-                if (attempt < TTS_ATTEMPTS - 1) sleep(400L);
+        for (int host = 0; host < BASE_URLS.length; host++) {
+            for (int attempt = 0; attempt < TTS_ATTEMPTS; attempt++) {
+                try {
+                    return ttsOnce(body, voiceId, BASE_URLS[host]);
+                } catch (Retryable error) {
+                    last = error;
+                    Log.d(TAG, "tts " + BASE_URLS[host] + " attempt " + (attempt + 1) + " failed: " + error.getMessage());
+                    if (attempt < TTS_ATTEMPTS - 1) sleep(400L);
+                } catch (IOException error) {
+                    throw error;
+                }
+            }
+            if (host + 1 < BASE_URLS.length) {
+                Log.w(TAG, "tts uplink " + BASE_URLS[host] + " unavailable, trying the fallback");
             }
         }
 
         throw last != null ? last : new IOException("/tts unavailable");
     }
 
-    private static byte[] ttsOnce(byte[] body, String voiceId) throws IOException {
-        HttpURLConnection connection = open("/tts", "POST");
+    private static byte[] ttsOnce(byte[] body, String voiceId, String base) throws IOException {
+        HttpURLConnection connection = open(base + "/tts", "POST");
         connection.setConnectTimeout(10000);
         connection.setReadTimeout(TTS_TIMEOUT_MS);
         connection.setRequestProperty("Content-Type", "application/json;charset=UTF-8");
@@ -186,7 +210,7 @@ final class WorkerClient {
                 } catch (Throwable ignored) {
                     /* not JSON */
                 }
-                if (status == 429 || status >= 500) throw new Retryable(message);
+                if (status == 404 || status == 429 || status >= 500) throw new Retryable(message);
                 throw new IOException(message);
             }
 
@@ -249,8 +273,8 @@ final class WorkerClient {
         handler.post(runnable);
     }
 
-    private static HttpURLConnection open(String path, String method) throws IOException {
-        URL url = new URL(BASE + path);
+    private static HttpURLConnection open(String address, String method) throws IOException {
+        URL url = new URL(address);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setRequestMethod(method);
         connection.setUseCaches(false);

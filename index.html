@@ -264,7 +264,14 @@
    *    POST /tts  { text }                           -> audio/mpeg
    * ------------------------------------------------------------------ */
 
-  var WORKER_URL = 'https://jarvis-brain.jasper-esclamado02.workers.dev';
+  /* The standalone core is primary; the previous Worker stays as a hot
+     fallback so a paused or not-yet-deployed host never becomes "my core is
+     unreachable". Both speak the same /chat and /tts contract. */
+  var WORKER_URLS = [
+    'https://jarvis-ai-worker.jasper-esclamado02.workers.dev',
+    'https://jarvis-brain.jasper-esclamado02.workers.dev'
+  ];
+  var WORKER_URL = WORKER_URLS[0];
   var RESTART_MS = 250;
   var SILENCE_MS = 12000;
   var MAX_HISTORY_TURNS = 20;
@@ -635,13 +642,17 @@
     });
   }
 
-  function request(path, payload, timeoutMs) {
+  function endpointUrl(index) {
+    return WORKER_URLS[index].replace(/\/+$/, '');
+  }
+
+  function requestOnce(index, path, payload, timeoutMs) {
     var controller = window.AbortController ? new AbortController() : null;
     var timer = controller ? setTimeout(function () {
       try { controller.abort(); } catch (e) { /* ignore */ }
     }, timeoutMs) : 0;
 
-    return fetch(WORKER_URL.replace(/\/+$/, '') + path, {
+    return fetch(endpointUrl(index) + path, {
       method: 'POST',
       mode: 'cors',
       cache: 'no-store',
@@ -655,6 +666,33 @@
       clearTimeout(timer);
       throw error;
     });
+  }
+
+  /*
+   * Every command goes through here. A dead, paused or not-yet-deployed host
+   * answers 404/5xx or drops the socket; both mean "try the other uplink now"
+   * rather than surfacing a connection error to Sir. A 4xx without a 5xx keeps
+   * its own answer, because that is the brain speaking, not the network.
+   */
+  function request(path, payload, timeoutMs) {
+    function attempt(index) {
+      return requestOnce(index, path, payload, timeoutMs).then(function (response) {
+        var next = index + 1;
+        if (next < WORKER_URLS.length && (response.status === 404 || response.status >= 500)) {
+          log('core ' + endpointUrl(index) + ' answered ' + response.status + ', trying the fallback');
+          return attempt(next);
+        }
+        return response;
+      }, function (error) {
+        var next = index + 1;
+        if (next < WORKER_URLS.length) {
+          log('core ' + endpointUrl(index) + ' unreachable, trying the fallback');
+          return attempt(next);
+        }
+        throw error;
+      });
+    }
+    return attempt(0);
   }
 
   /* ================= browser wake word & commands ================= */
@@ -821,7 +859,8 @@
   /**
    * One /chat call with a retry on a dropped connection. When the Worker already
    * returned a speakable reply (rate limit, core fault), that reply is used
-   * instead of inventing a connection failure.
+   * instead of inventing a connection failure. request() has already failed
+   * over to the backup uplink when the primary was unreachable.
    */
   function askCore(text, attempt) {
     var payload = { message: text, history: state.history };

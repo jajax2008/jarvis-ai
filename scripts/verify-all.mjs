@@ -78,8 +78,9 @@ check('index.html has no snap detector', () => {
   }
 });
 
-check('index.html keeps the Worker URL and TTS route', () => {
-  if (!html.includes('https://jarvis-brain.jasper-esclamado02.workers.dev')) throw new Error('worker url changed');
+check('index.html keeps the Worker URLs and TTS route', () => {
+  if (!html.includes('https://jarvis-ai-worker.jasper-esclamado02.workers.dev')) throw new Error('primary worker url missing');
+  if (!html.includes('https://jarvis-brain.jasper-esclamado02.workers.dev')) throw new Error('fallback worker url missing');
   if (!html.includes("request('/tts'")) throw new Error('no /tts call');
   if (!html.includes("request('/chat'")) throw new Error('no /chat call');
 });
